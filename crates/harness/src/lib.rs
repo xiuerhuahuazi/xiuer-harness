@@ -1,0 +1,40 @@
+//! Engine-independent workspace permissions. New sessions always start read-only.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccessMode {
+    #[default]
+    Read,
+    Confirm,
+}
+
+impl AccessMode {
+    /// Tools an adapter may offer. A patch still requires separate user approval.
+    pub fn tools(self) -> &'static [&'static str] {
+        match self {
+            Self::Read => &["workspace_list", "workspace_read"],
+            Self::Confirm => &["workspace_list", "workspace_read", "workspace_patch"],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_read_only() {
+        assert_eq!(AccessMode::default(), AccessMode::Read);
+        assert_eq!(
+            AccessMode::Read.tools(),
+            ["workspace_list", "workspace_read"]
+        );
+    }
+
+    #[test]
+    fn confirm_only_adds_the_patch_request() {
+        assert_eq!(
+            AccessMode::Confirm.tools(),
+            ["workspace_list", "workspace_read", "workspace_patch"]
+        );
+    }
+}

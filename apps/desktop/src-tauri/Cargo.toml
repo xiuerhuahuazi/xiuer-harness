@@ -1,0 +1,16 @@
+[package]
+name = "xiuer-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+tauri = "=2.13.1"
+xiuer-harness = { path = "../../../crates/harness" }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

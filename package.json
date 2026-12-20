@@ -1,0 +1,26 @@
+{
+  "name": "xiuer-harness",
+  "private": true,
+  "workspaces": [
+    "apps/desktop/ui",
+    "packages/pi-worker"
+  ],
+  "engines": {
+    "node": "24.23.0",
+    "npm": "11.21.3"
+  },
+  "packageManager": "npm@11.21.3",
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test --workspaces",
+    "build": "npm run icons && npm run build --workspaces",
+    "desktop": "npm run build && cargo run --locked -p xiuer-desktop",
+    "icons": "tauri icon apps/desktop/ui/public/mark.svg --output apps/desktop/src-tauri/gen/icons"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/node": "24.19.5",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  }
+}

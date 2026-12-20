@@ -1,6 +1,22 @@
 # xiuer-harness · 开发顺序与验收
 
-**状态**　规格和离线样例已就绪。下列工程任务和产品验收均未执行。需求编号见 [SPEC.md](SPEC.md)，消息定义见 [BRIDGE.md](BRIDGE.md)。
+**状态**　T01 已提供可构建的桌面预览和离线契约测试。T02–T10 与 A01–A26 尚待实施。需求编号见 [SPEC.md](SPEC.md)，消息定义见 [BRIDGE.md](BRIDGE.md)。
+
+## T01 工程验收
+
+前置软件见 [源码运行说明](README.md)。在干净的 Windows x64 检出中依次运行 `./scripts/check.ps1` 和 `./scripts/verify-windows.ps1`。CI 对 PR 和主分支使用同样的入口。仓库固定 Node、npm、Rust、Pi 及直接构建依赖，间接依赖由 `package-lock.json` 和 `Cargo.lock` 锁定。更新依赖时同时评审清单和锁文件。
+
+| 步骤 | 命令与通过条件 |
+| --- | --- |
+| 安装 | `npm.cmd ci --ignore-scripts --no-audit --no-fund` 按锁安装两个工作区，Cargo 命令使用 `--locked` |
+| 界面和适配器 | `npm.cmd run typecheck`、`npm.cmd test` 通过。验证离线首屏、SDK 可解析、版本和主机帧方向，不创建真实会话 |
+| 生成资源 | `npm.cmd run build` 从本地 SVG 生成图标，生成 `apps/desktop/ui/dist/index.html` 和 `packages/pi-worker/dist/index.js`。Tauri 编译依赖这些界面资源 |
+| Rust | `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace` 通过。核对默认只读模式和两种工具集合 |
+| Windows 构建 | `cargo build --locked --workspace --release` 生成 `target/release/xiuer-desktop.exe`。本机启动验证单窗口、展开三个详情并正常关闭 |
+
+应用的 MSVC Release 链接使用 `/Brepro`，避免链接时间改变可执行文件的时间戳和调试标识。复测时，在同一台机器、相同工具链和依赖缓存下，分别从两个路径检出同一提交，完成构建后用 `Get-FileHash -Algorithm SHA256` 比较两个未签名 EXE。跨机器、不同 SDK 或签名后的文件需另行验证。
+
+Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 条非法帧。PowerShell 另验异常时序。当前适配器导出结构校验模块，按相对位置读取仓库内的 Schema。管道、实际运行授权、模型调用和独立分发各有后续验收。T01 测试证据与合并记录见 [Issue #3](https://github.com/xiuerhuahuazi/xiuer-harness/issues/3)。
 
 ## 首个产品里程碑
 

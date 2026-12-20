@@ -31,6 +31,7 @@ id_ed25519*
 node_modules/
 target/
 dist/
+apps/desktop/src-tauri/gen/
 coverage/
 *.tsbuildinfo
 .idea/

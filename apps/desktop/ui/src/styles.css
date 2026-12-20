@@ -1,0 +1,59 @@
+:root {
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: #182e2b;
+  background: #f8faf8;
+  font-size: 15px;
+}
+body { margin: 0; }
+header, .intro, summary { display: flex; align-items: center; }
+header {
+  border-bottom: 1px solid #dce5e0;
+  background: #fff;
+  gap: 10px;
+  padding: 18px 32px;
+  font-size: 18px;
+}
+.preview {
+  margin-left: auto;
+  font-size: 13px;
+  color: #195647;
+  background: #e4f4ed;
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+main { width: min(740px, 88%); margin: clamp(32px, 11vh, 100px) auto 28px; }
+.intro { justify-content: space-between; margin-bottom: 36px; }
+.eyebrow { letter-spacing: 0.17em; font-size: 12px; font-weight: 650; color: #20715e; }
+h1 { margin: 9px 0; font-size: 32px; font-weight: 650; }
+p { margin: 0; line-height: 1.7; color: #506461; }
+.diagram { width: 23%; color: #20715e; }
+section {
+  background: #fff;
+  border: 1px solid #dce5e0;
+  border-radius: 14px;
+  box-shadow: 0 4px 18px #142c2b05;
+  overflow: hidden;
+}
+details + details { border-top: 1px solid #e6ede9; }
+summary { padding: 24px; cursor: pointer; list-style: none; }
+summary:hover, details[open] { background: #f2f8f5; }
+summary:focus-visible { outline: 2px solid #20715e; outline-offset: -3px; }
+summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid #526d65;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin: -4px 2px 0 22px;
+}
+details[open] summary::after { transform: rotate(225deg); margin-top: 4px; }
+summary strong { width: 30%; }
+.runtime { font: 14px Consolas, monospace; color: #536863; }
+.status { margin-left: auto; font-size: 14px; }
+details p { padding: 0 24px 22px; font-size: 14px; }
+@media (max-height: 560px) {
+  main { margin-block: 28px; }
+  .intro { margin-bottom: 22px; }
+  summary { padding-block: 18px; }
+}
