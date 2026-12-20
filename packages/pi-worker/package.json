@@ -1,0 +1,15 @@
+{
+  "name": "@xiuer/pi-worker",
+  "private": true,
+  "type": "module",
+  "exports": "./dist/index.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/bridge.test.ts",
+    "build": "tsc --project tsconfig.build.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "ajv": "8.20.0"
+  }
+}
