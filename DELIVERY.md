@@ -14,6 +14,8 @@
 | Rust | `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace` 通过。核对默认只读模式和两种工具集合 |
 | Windows 构建 | `cargo build --locked --workspace --release` 生成 `target/release/xiuer-desktop.exe`。本机启动验证单窗口、展开三个详情并正常关闭 |
 
+应用的 MSVC Release 链接使用 `/Brepro`，避免链接时间改变可执行文件的时间戳和调试标识。复测时，在同一台机器、相同工具链和依赖缓存下，分别从两个路径检出同一提交，完成构建后用 `Get-FileHash -Algorithm SHA256` 比较两个未签名 EXE。跨机器、不同 SDK 或签名后的文件需另行验证。
+
 Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 条非法帧。PowerShell 另验异常时序。当前适配器导出结构校验模块，按相对位置读取仓库内的 Schema。管道、实际运行授权、模型调用和独立分发各有后续验收。T01 测试证据与合并记录见 [Issue #3](https://github.com/xiuerhuahuazi/xiuer-harness/issues/3)。
 
 ## 首个产品里程碑
