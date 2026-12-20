@@ -1,0 +1,31 @@
+{
+  "productName": "xiuer-harness",
+  "identifier": "io.github.xiuerhuahuazi.harness",
+  "build": {
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "xiuer-harness",
+        "width": 960,
+        "height": 680,
+        "minWidth": 600,
+        "minHeight": 500,
+        "center": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'; connect-src 'none'; img-src 'self' data:",
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "gen/icons/icon.ico"
+    ]
+  }
+}
