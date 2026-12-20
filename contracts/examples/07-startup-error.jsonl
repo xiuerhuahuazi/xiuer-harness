@@ -1,0 +1,2 @@
+{"v":1,"epoch":"e7","seq":1,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"new","mode":"confirm","provider":"mock","model":"fixture-v1"}}
+{"v":1,"epoch":"e7","seq":1,"from":"pi","sessionId":"s1","kind":"worker.error","body":{"code":"CONFIG_ERROR","message":"测试配置无效"}}

@@ -1,0 +1,114 @@
+# xiuer-harness · 接口契约 v1
+
+对应 [产品规格 R01–R12](SPEC.md)。消息分属两条链路。界面调用 Rust 的受限命令，Rust 通过私有管道与 Pi SDK 适配层通信。审批只能在第一条链路发起，子进程没有批准自身请求的消息类型。
+
+## A　界面与 Rust
+
+表中名称为逻辑接口。前端绑定应通过生成或共享类型保持字段一致。成功统一返回 `{ok:true,data}`，失败返回 `{ok:false,error:{code,message,retryable}}`。所有编号均为不透明字符串，持久时间用 UTC RFC 3339，展示时转换为本地时区。Rust 从调用上下文读取窗口身份，不接受表单自报的窗口身份。
+
+| 命令 | 业务入参 | 成功数据与约束 |
+|---|---|---|
+| `workspace.pick` | 无 | 本机选择器返回 `workspaceId, displayPath, mode`，取消返回 null |
+| `workspace.list` | 无 | 最近项目、可用状态和当前运行归属 |
+| `provider.list` | 无 | 已配置状态、可选模型标识和默认模型，不含密钥 |
+| `provider.configure` | `provider, action` | action 为 set 或 remove，调用本机凭据界面，只返回 configured。运行时拒绝变更 |
+| `consent.decide` | `workspaceId, provider, disclosureVersion, allow` | 保存数据发送决定，不授予写权限。撤回后终止新网络请求 |
+| `session.list` | `workspaceId, cursor?` | 会话标题、时间、状态和下一页游标 |
+| `session.open` | `workspaceId, sessionId?`，新会话另带 `provider, model` | 创建或打开，返回 `sessionId, revision, mode, status` 和当前快照。已有运行时浏览其他历史不替换原工作进程 |
+| `session.configure` | `sessionId, mode, model` | 空闲时生效，重建适配层并验证工具集。模型须属原提供商 |
+| `session.clear` | `sessionId` | Rust 展示原生二次确认，接受后只清理所选历史并返回 cleared。未核对的操作阻止清理 |
+| `recovery.acknowledge` | `operationId` | Rust 在原生窗口展示路径和核对结果。用户确认保留现状后仅登记决定，全部待复核项处理完才解除该工作区的只读限制 |
+| `run.start` | `sessionId, clientRequestId, text` | 返回 `runId, state`。重复请求按下文去重 |
+| `run.cancel` | `sessionId, runId` | 返回当前状态和停止意向，重复取消无额外副作用 |
+| `approval.decide` | `approvalId, decision` | decision 仅为 approve 或 reject，返回 accepted 或 `STALE_APPROVAL`。停止走 `run.cancel` |
+| `run.snapshot` | `sessionId, runId?` | 返回 `revision, run, messages, tools, pendingApproval, fileOutcome` |
+| `run.subscribe` | `sessionId, afterRevision` 和专用 Channel | 返回连续增量，过旧则返回 `RESYNC_REQUIRED` |
+| `diagnostics.check` | `provider, model, scope` | scope 取 local 或 network。后者需用户触发并提示可能消耗额度，使用固定非敏感输入 |
+
+### 界面事件与审批
+
+事件为 `{revision, sessionId, runId?, type, data}`。每个会话独立递增。订阅快照之后的增量，先丢弃重复版本，出现缺口后暂缓应用并重新取快照。Rust 合并文本增量时先合并再分配版本，避免人为造出缺口。界面刷新不可重发 `run.start`。
+
+| 事件 | data 必要内容 |
+|---|---|
+| `run.changed` | state、reason、stopRequested、可选重试进度 |
+| `text.delta` / `message.final` | messageId、delta 或完整 text。最终值覆盖同一消息的草稿 |
+| `tool.changed` | toolCallId、name、相对路径、状态、结果码、可选 operationId |
+| `approval.requested` | approvalId、toolCallId、workspaceId、path、diff、expiresAt |
+| `approval.closed` | approvalId、reason，取 approved、rejected、expired、cancelled、conflict、superseded 之一 |
+| `file.reconciled` | operationId、path、fileOutcome、checkedAt |
+
+例如用户收到一份差异，界面只能提交以下决定。任何附带路径、替换正文、额外权限或其他字段的决定都返回 `BAD_REQUEST`。
+
+```json
+{"approvalId":"ap1","decision":"approve"}
+```
+
+**竞争规则**　Rust 在同一运行的串行队列中处理决定、超时和停止。批准后进入复核，批准本身不等于落盘。在持久化提交意图前仍然允许停止。点击停止必须先标记不再接受工具并使待决审批失效，再释放等待。只读操作在前台运行时允许并发，最多四个，写请求单列，超额读请求排队时也可取消。工作区根目录及目标句柄在每次操作时独立核验。
+
+**文件结果枚举**　`unchanged` 表示未写入，`verified` 表示提交后核验通过，`target_present` 表示恢复时目标内容已存在，`original_present` 表示恢复时仍为原版本，`needs_review` 表示当前状态无法归因，`acknowledged` 表示用户选择保留现状。任务尚无文件提议时 fileOutcome 为 null。若此前已核验成功，后续工具被拒不得把已写结果覆盖成 unchanged。
+
+## B　Rust 与首个引擎适配器（Pi）
+
+下文的 `pi`、`piSessionId` 和 SDK 版本只用于这一版适配器。Rust 持有应用会话、运行与审批的身份和状态。更换引擎时通过新契约或明确的版本迁移处理差异，禁止把引擎特有标识当作工作区授权。
+
+[机器可读契约](contracts/bridge.v1.schema.json)使用 [JSON Schema Draft 2020-12](https://json-schema.org/draft/2020-12)。这是本产品的私有协议。适配层直接嵌入 [Pi SDK](https://docs.pi.dev/latest/sdk)，不启动 Pi CLI 的 RPC 模式。
+
+### B1　生命周期和边界
+
+- 单个工作进程绑定一个会话和一个 epoch。Rust 使用可信绝对路径启动随包 Node 和适配层。工作进程实际启动目录为受信应用目录。通过仅本次启动的受控配置传入工作区、私有 agentDir 和会话存储位置，SDK 的逻辑 cwd 使用已选项目。清除不必要的预加载、代理和全局环境。仅为所选提供商注入必要凭据，严禁打印进程环境。
+- 一个活动会话可连续处理多个运行，上一轮终结后才接收下一轮。切换或变更配置后在空闲时释放订阅、调用 `dispose()` 并退出。新进程分配新 epoch。历史只读查看需使用只读快照或已完成会话的只读投影，不允许第二个写者。
+- stdin 接收 Rust 帧，stdout 只发送 Pi 帧。每行一个 UTF-8 JSON 对象，无 BOM，LF 结尾，接收时兼容 CRLF。不得按其他 Unicode 分隔符切割。内容中的换行由 JSON 编码。单帧上限 2 MiB，按编码后字节限制，超限不得无限缓存。
+- 每个方向从 seq=1 独立递增。发送序列化，接收循环不可等待整次 `prompt()` 或工具批准。控制消息优先于尚未编号的文本批次。子进程日志进入限量、脱敏的 stderr，禁止将原始异常或环境变量直接转发给界面。
+- 未知版本、重复 JSON 键、结构错误、发送方向错误、身份不匹配或序号缺口均终止本次管道，撤销未决审批并标记中断。旧 epoch 的迟到帧隔离丢弃。相同序号且字节一致的已处理帧可丢弃，不重做动作。协议 v1 不支持在旧管道上续传。
+- 握手 10 秒未完成则显示启动超时。正常关闭最多等待 3 秒。取消按 R12 执行。无文本输出不等于进程已死，等待审批、模型排队和网络重试分别显示状态。
+
+### B2　消息字段
+
+通用字段为 `v=1, epoch, seq, from, sessionId, kind, body`。运行级消息另带 `runId`，会话级消息禁止携带此字段。Rust 分配 epoch、sessionId 和 runId，Pi 的存储标识 piSessionId 单独映射。输入必须拒绝未知字段。示例中的短编号只供测试，实际编号使用不可猜测的随机标识。
+
+| kind | 发送方 | body 和含义 |
+|---|---|---|
+| `session.open` | Rust | intent 为 new 或 resume，mode 为 read 或 confirm，另传 provider、model。仅 resume 必须传 piSessionId |
+| `history.item` | Pi | 按当前分支顺序发送 messageId、role、text，最多最近 100 条可显示消息。历史工具记录取自 Rust |
+| `session.ready` | Pi | sdkVersion、piSessionId、provider、model、activeTools、historyTruncated。所有字段核对通过才接受发送 |
+| `run.start` | Rust | text，按 R03 核对 UTF-8 字节长度 |
+| `run.started` | Pi | 空对象。表示已受理本轮，不代表模型已返回结果 |
+| `text.delta` | Pi | messageId、delta。相同编号追加，最终帧后不再追加 |
+| `message.final` | Pi | messageId、text。界面以此为准，按编号去重 |
+| `tool.request` | Pi | toolCallId、name、args。参数由 Rust 逐项验证。拒绝未知工具，不能把 name 当作进程名 |
+| `tool.result` | Rust | 原调用编号和名称。成功携带 ok=true 及 result，失败携带 ok=false 及 error |
+| `run.retrying` | Pi | attempt、delayMs、reason，仅作进度。不得重放已确认操作 |
+| `run.cancel` | Rust | 空对象。适配层停止接收新工具，异步调用 abort。待决调用由 Rust 返回 CANCELLED |
+| `run.settled` | Pi | outcome 为 completed、cancelled、failed 或 handled。failed 必带 error。handled 表示输入被本地处理且未开始模型生成 |
+| `worker.error` | Pi | code、message。不可恢复错误，收到后关闭本进程并关联当前会话及活动运行 |
+| `session.close` | Rust | 空对象，仅空闲时发送 |
+| `session.closed` | Pi | 空对象，确认释放完成，随后退出 |
+
+### B3　仅靠 Schema 无法验证的规则
+
+1. 握手核对 provider、model、SDK 精确版本和工具集合。read 恰为 list 与 read 两个工具，confirm 再加 patch。集合必须与 R06 中的完整名称一致。未核对前不发起运行。恢复既有会话时要求 piSessionId 一致。
+2. 每次 `run.start` 产生一次受理和一次终结，启动失败允许直接返回 failed。预处理已消费输入时仍先发 `run.started`，再返回 handled，映射为 completed 并保留原因。管道中断由 Rust 生成本地终态，不能伪造 Pi 成功回执。
+3. `messageId` 在会话内唯一。文本增量可拆分，单个最终消息超出 Schema 限制时提供专门错误并保留 Pi 本地历史，不将截断文本冒充完整消息。依次按帧长、Schema、业务字节上限、状态及授权执行校验。
+4. 每个 `toolCallId` 只在其运行中生效。相同编号和参数的重复请求只复用待决对象或已有结果，参数不同则终止管道。不存在对应请求的回执无效。不同调用可以乱序完成。正常终结前所有工具都有结果。
+5. 取消时 Rust 可先送出 `run.cancel` 再传失败回执。Pi 适配层必须能在等待工具时处理取消。若在停止与确认之间新到达工具请求，Rust 立即返回 CANCELLED。停止完成后不再生成或审批。写入临界区按 R08 处理。
+6. 模型推断结果、JS 异常和命令文本不能直接作为数据库状态。写入以 Rust 实际核验为准。应用只在确认任务和工具都终结时释放运行槽。
+
+## C　数据约束
+
+本表是逻辑数据模型，后续迁移可以改变物理表名。模型上下文由 [Pi 会话树](https://docs.pi.dev/latest/session-format)管理。
+
+| 实体 | 主键与关键字段 | 不变量 |
+|---|---|---|
+| workspaces | workspaceId、rootPath、rootIdentity、lastOpenedAt | 根身份变更须重新选择 |
+| consents | workspaceId、provider、disclosureVersion、decision、updatedAt | 三个前置字段联合唯一，通知版本变化需再确认 |
+| sessions | sessionId、workspaceId、piSessionId、provider、model、mode、revision、updatedAt | piSessionId 在私有目录内唯一。创建期间可暂空 |
+| runs | runId、sessionId、clientRequestId、inputDigest、epoch、state、stopRequested、errorCode、时间戳 | sessionId 与 clientRequestId 联合唯一。相同编号不同摘要返回 BAD_REQUEST |
+| tool_calls | runId、toolCallId、name、argsDigest、relativePath、status、resultCode、operationId | 前两个字段联合唯一，无明文文件内容 |
+| approvals | approvalId、runId、toolCallId、windowId、targetIdentity、beforeHash、afterHash、expiresAt、decision、decidedAt | 只能从 pending 转到一个最终决定，正文只存内存 |
+| file_ops | operationId、approvalId、relativePath、beforeIdentity、stagedIdentity、beforeHash、afterHash、phase、tempName、checkedAt | 同一审批最多一条操作，记录意图后必须能从磁盘独立核对 |
+| audit_events | eventId、sessionId、runId、revision、type、reasonCode、at | 只存必要的元数据，禁存凭据、原始异常或文件正文 |
+
+**文件操作顺序**　持久化 intent → 创建同目录随机临时文件并刷新，记录 stagedIdentity → 再核验原件和父目录 → 替换 → 重读校验 → 持久化 verified 或 needs_review → 回复工具。替换后文件身份可能变为临时文件身份，恢复规则应能识别该变化。恢复时仅清理可证明属于本次操作的遗留临时文件。无法确认身份则保留并提示。SQLite 不得跨用户等待、文件 I/O 或模型调用持有写事务。
+
+**错误呈现**　凭据、模型、代理、网络类错误跳转设置或诊断。业务错误只返回受控原因及必要的相对路径。协议或工具集合不一致时阻止继续运行，提示修复版本或重新初始化。工作区冲突保留现状并提示再次读取。完整错误枚举见 Schema 的 `$defs.error`，STALE_APPROVAL 和 RESYNC_REQUIRED 只存在于界面链路。

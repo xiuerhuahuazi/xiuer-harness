@@ -1,0 +1,12 @@
+{"v":1,"epoch":"e2","seq":1,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"new","mode":"confirm","provider":"mock","model":"fixture-v1"}}
+{"v":1,"epoch":"e2","seq":1,"from":"pi","sessionId":"s1","kind":"session.ready","body":{"sdkVersion":"1.10.0","piSessionId":"pi1","provider":"mock","model":"fixture-v1","activeTools":["workspace_list","workspace_read","workspace_patch"],"historyTruncated":false}}
+{"v":1,"epoch":"e2","seq":2,"from":"rust","sessionId":"s1","runId":"run2","kind":"run.start","body":{"text":"把 README.md 中的 npm start 改成 npm run dev。"}}
+{"v":1,"epoch":"e2","seq":2,"from":"pi","sessionId":"s1","runId":"run2","kind":"run.started","body":{}}
+{"v":1,"epoch":"e2","seq":3,"from":"pi","sessionId":"s1","runId":"run2","kind":"tool.request","body":{"toolCallId":"t1","name":"workspace_read","args":{"path":"README.md"}}}
+{"v":1,"epoch":"e2","seq":3,"from":"rust","sessionId":"s1","runId":"run2","kind":"tool.result","body":{"toolCallId":"t1","name":"workspace_read","ok":true,"result":{"text":"## 启动\r\nnpm start\r\n","sha256":"cdf7f5153cc7617962727d98e85210f370ea63cb800830742aef0858720a039b","readToken":"read-1"}}}
+{"v":1,"epoch":"e2","seq":4,"from":"pi","sessionId":"s1","runId":"run2","kind":"tool.request","body":{"toolCallId":"t2","name":"workspace_patch","args":{"path":"README.md","readToken":"read-1","oldText":"npm start","newText":"npm run dev"}}}
+{"v":1,"epoch":"e2","seq":4,"from":"rust","sessionId":"s1","runId":"run2","kind":"run.cancel","body":{}}
+{"v":1,"epoch":"e2","seq":5,"from":"rust","sessionId":"s1","runId":"run2","kind":"tool.result","body":{"toolCallId":"t2","name":"workspace_patch","ok":false,"error":{"code":"CANCELLED","message":"任务已停止"}}}
+{"v":1,"epoch":"e2","seq":5,"from":"pi","sessionId":"s1","runId":"run2","kind":"run.settled","body":{"outcome":"cancelled"}}
+{"v":1,"epoch":"e2","seq":6,"from":"rust","sessionId":"s1","kind":"session.close","body":{}}
+{"v":1,"epoch":"e2","seq":6,"from":"pi","sessionId":"s1","kind":"session.closed","body":{}}
