@@ -21,7 +21,7 @@ xiuer-harness 是独立的本地 Agent Harness。Rust 核心掌握工作区、�
 | 主进程和界面 | Rust + Tauri 2，React + TypeScript，单主窗口 | 沿用评审方案。文件访问、授权和进程管理归 Rust |
 | 首个引擎适配器 | 独立 Node.js 子进程内运行 `@earendil-works/pi-coding-agent@1.10.0` | 直接使用官方 SDK。自定义协议版本为 1，独立于 Pi CLI RPC |
 | 数据 | Rust 独占应用 SQLite，Pi 独占自己的 JSONL 会话树 | Rust 管理任务与操作凭据，Pi 管理模型上下文 |
-| 首次开发基线 | Windows 11 x64、本机 NTFS、Node.js 24 系列、随包分发运行时 | 作为可测试的首版范围。构建时锁定准确的补丁版本与依赖 |
+| 首次开发基线 | Windows 11 x64、本机 NTFS、Node.js 24.23.0、npm 11.21.3、Rust 1.100.1 MSVC | T01 用锁文件构建，T10 验证随包运行时 |
 | 模型接入 | 开发及自动化使用确定性测试提供商。首条真实路径暂选 OpenAI API，用户自备密钥 | 这是实现默认值，可在接入前替换。保留提供商接口，不读取 Codex 登录资料 |
 | 并发及权限 | 每个应用数据目录同时最多一个运行任务。新会话默认只读，用户可以在空闲时改为「逐次确认」 | 先保证审批归属、撤销和恢复可验证 |
 
