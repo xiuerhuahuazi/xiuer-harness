@@ -1,0 +1,892 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xiuer-harness | Rust ↔ Pi SDK worker | v1",
+  "description": "A single UTF-8 JSONL record. Evaluate sequences and permissions separately as defined in BRIDGE.md.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "epoch": {
+      "$ref": "#/$defs/id"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "from": {
+      "type": "string",
+      "enum": [
+        "rust",
+        "pi"
+      ]
+    },
+    "sessionId": {
+      "$ref": "#/$defs/id"
+    },
+    "runId": {
+      "$ref": "#/$defs/id"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "session.open",
+        "history.item",
+        "session.ready",
+        "run.start",
+        "run.started",
+        "text.delta",
+        "message.final",
+        "tool.request",
+        "tool.result",
+        "run.retrying",
+        "run.cancel",
+        "run.settled",
+        "session.close",
+        "session.closed",
+        "worker.error"
+      ]
+    },
+    "body": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "v",
+    "epoch",
+    "seq",
+    "from",
+    "sessionId",
+    "kind",
+    "body"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "kind": {
+          "const": "session.open"
+        },
+        "from": {
+          "const": "rust"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "intent": {
+              "type": "string",
+              "enum": [
+                "new",
+                "resume"
+              ]
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "read",
+                "confirm"
+              ]
+            },
+            "provider": {
+              "type": "string",
+              "enum": [
+                "mock",
+                "openai"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "piSessionId": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "intent",
+            "mode",
+            "provider",
+            "model"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "properties": {
+                "intent": {
+                  "const": "new"
+                },
+                "piSessionId": false
+              }
+            },
+            {
+              "properties": {
+                "intent": {
+                  "const": "resume"
+                }
+              },
+              "required": [
+                "piSessionId"
+              ]
+            }
+          ]
+        },
+        "runId": false
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "history.item"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "$ref": "#/$defs/message"
+        },
+        "runId": false
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "session.ready"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "sdkVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "piSessionId": {
+              "$ref": "#/$defs/id"
+            },
+            "provider": {
+              "type": "string",
+              "enum": [
+                "mock",
+                "openai"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "activeTools": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/tool"
+              },
+              "minItems": 2,
+              "maxItems": 3,
+              "uniqueItems": true
+            },
+            "historyTruncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "sdkVersion",
+            "piSessionId",
+            "provider",
+            "model",
+            "activeTools",
+            "historyTruncated"
+          ],
+          "additionalProperties": false
+        },
+        "runId": false
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "run.start"
+        },
+        "from": {
+          "const": "rust"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "run.started"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "text.delta"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "$ref": "#/$defs/id"
+            },
+            "delta": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            }
+          },
+          "required": [
+            "messageId",
+            "delta"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "message.final"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "$ref": "#/$defs/id"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 262144
+            }
+          },
+          "required": [
+            "messageId",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "tool.request"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "$ref": "#/$defs/toolRequest"
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "tool.result"
+        },
+        "from": {
+          "const": "rust"
+        },
+        "body": {
+          "$ref": "#/$defs/toolResult"
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "run.retrying"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "delayMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "attempt",
+            "delayMs",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "run.cancel"
+        },
+        "from": {
+          "const": "rust"
+        },
+        "body": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "run.settled"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "$ref": "#/$defs/outcome"
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "session.close"
+        },
+        "from": {
+          "const": "rust"
+        },
+        "body": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "runId": false
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "session.closed"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "runId": false
+      }
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "worker.error"
+        },
+        "from": {
+          "const": "pi"
+        },
+        "body": {
+          "$ref": "#/$defs/error"
+        },
+        "runId": false
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[^\\u0000-\\u001f]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "tool": {
+      "type": "string",
+      "enum": [
+        "workspace_list",
+        "workspace_read",
+        "workspace_patch"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "BUSY",
+            "BAD_REQUEST",
+            "UNSUPPORTED_VERSION",
+            "PROTOCOL_ERROR",
+            "WORKER_LOST",
+            "TIMEOUT",
+            "AUTH_REQUIRED",
+            "MODEL_UNAVAILABLE",
+            "PROXY_ERROR",
+            "NETWORK",
+            "PROVIDER_ERROR",
+            "CONFIG_ERROR",
+            "TOOLSET_MISMATCH",
+            "SESSION_UNAVAILABLE",
+            "DENIED",
+            "CANCELLED",
+            "APPROVAL_EXPIRED",
+            "NOT_FOUND",
+            "INVALID_PATH",
+            "NOT_TEXT",
+            "TOO_LARGE",
+            "NO_MATCH",
+            "AMBIGUOUS_MATCH",
+            "NO_CHANGE",
+            "CONFLICT",
+            "WRITE_BUSY",
+            "WRITE_LIMIT",
+            "IO_ERROR",
+            "REVIEW_REQUIRED",
+            "INTERNAL"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 420
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "message": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/id"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "user",
+            "assistant"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 262144
+        }
+      },
+      "required": [
+        "messageId",
+        "role",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "file",
+            "directory"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "toolRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "const": "workspace_list"
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "$ref": "#/$defs/path"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "toolCallId",
+            "name",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "const": "workspace_read"
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "$ref": "#/$defs/path"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "toolCallId",
+            "name",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "const": "workspace_patch"
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "$ref": "#/$defs/path"
+                },
+                "readToken": {
+                  "$ref": "#/$defs/id"
+                },
+                "oldText": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 131072
+                },
+                "newText": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 131072
+                }
+              },
+              "required": [
+                "path",
+                "readToken",
+                "oldText",
+                "newText"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "toolCallId",
+            "name",
+            "args"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "toolResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "const": "workspace_list"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/entry"
+                  },
+                  "minItems": 0,
+                  "maxItems": 200
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "entries",
+                "truncated"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "toolCallId",
+            "name",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "const": "workspace_read"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 131072
+                },
+                "sha256": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "readToken": {
+                  "$ref": "#/$defs/id"
+                }
+              },
+              "required": [
+                "text",
+                "sha256",
+                "readToken"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "toolCallId",
+            "name",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "const": "workspace_patch"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "operationId": {
+                  "$ref": "#/$defs/id"
+                },
+                "sha256": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "verified": {
+                  "const": true
+                }
+              },
+              "required": [
+                "operationId",
+                "sha256",
+                "verified"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "toolCallId",
+            "name",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "$ref": "#/$defs/tool"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "toolCallId",
+            "name",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "outcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "cancelled",
+                "handled"
+              ]
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "const": "failed"
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "outcome",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

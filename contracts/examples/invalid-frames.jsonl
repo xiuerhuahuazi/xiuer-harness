@@ -1,0 +1,12 @@
+{"v":2,"epoch":"e1","seq":1,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"new","mode":"confirm","provider":"mock","model":"fixture-v1"}}
+{"v":1,"epoch":"e1","seq":1,"from":"rust","sessionId":"s1","kind":"session.ready","body":{"sdkVersion":"1.10.0","piSessionId":"pi1","provider":"mock","model":"fixture-v1","activeTools":["workspace_list","workspace_read","workspace_patch"],"historyTruncated":false}}
+{"v":1,"epoch":"e1","seq":2,"from":"rust","sessionId":"s1","kind":"run.start","body":{"text":"把 README.md 中的 npm start 改成 npm run dev。"}}
+{"v":1,"epoch":"e1","seq":1,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"resume","mode":"confirm","provider":"mock","model":"fixture-v1"}}
+{"v":1,"epoch":"e1","seq":1,"from":"pi","sessionId":"s1","kind":"session.ready","body":{"sdkVersion":"1.10.0","piSessionId":"pi1","provider":"mock","model":"fixture-v1","activeTools":["workspace_list","workspace_read","bash"],"historyTruncated":false}}
+{"v":1,"epoch":"e1","seq":3,"from":"pi","sessionId":"s1","runId":"run1","kind":"tool.request","body":{"toolCallId":"t1","name":"shell","args":{"path":"README.md"}}}
+{"v":1,"epoch":"e1","seq":4,"from":"pi","sessionId":"s1","runId":"run1","kind":"tool.request","body":{"toolCallId":"t2","name":"workspace_patch","args":{"path":"README.md","oldText":"npm start","newText":"npm run dev"}}}
+{"v":1,"epoch":"e1","seq":4,"from":"rust","sessionId":"s1","runId":"run1","kind":"tool.result","body":{"toolCallId":"t2","name":"workspace_patch","ok":true,"result":{"operationId":"op1","sha256":"37804646dadddcb658706e5b4b315a25df8f7c7ce54a0375c94c5d4d9605de22","verified":false}}}
+{"v":1,"epoch":"e1","seq":2,"from":"pi","sessionId":"s1","runId":"run1","kind":"run.started","body":{"secret":"not-a-credential"}}
+{"v":1,"epoch":"e1","seq":3,"from":"rust","sessionId":"s1","runId":"run1","kind":"tool.result","body":{"toolCallId":"t1","name":"workspace_read","ok":true,"result":{"text":"## 启动\r\nnpm start\r\n","sha256":"bad","readToken":"read-1"}}}
+{"v":1,"epoch":"e1","seq":0,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"new","mode":"confirm","provider":"mock","model":"fixture-v1"}}
+{"v":1,"epoch":"e1","seq":2,"from":"rust","sessionId":"s1","runId":"run1","kind":"approval.decide","body":{"text":"把 README.md 中的 npm start 改成 npm run dev。"}}

@@ -1,0 +1,40 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.npmrc
+.aws/
+.ssh/
+.codex/
+.pi/
+auth.json
+credentials*
+id_rsa*
+id_ed25519*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Local sessions, databases and logs
+*.log
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.jsonl
+!contracts/examples/*.jsonl
+
+# Build and editor output
+node_modules/
+target/
+dist/
+coverage/
+*.tsbuildinfo
+.idea/
+.vscode/
+*.user
+.DS_Store
+Thumbs.db
