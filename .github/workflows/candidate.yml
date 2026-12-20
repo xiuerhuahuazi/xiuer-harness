@@ -1,0 +1,49 @@
+name: Specification candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Verify and package specification
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require main
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Select main for a candidate.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check repository and bridge fixtures
+        shell: pwsh
+        run: ./scripts/check.ps1
+      - name: Package and recheck the archived specification
+        shell: pwsh
+        run: |
+          $sha = git rev-parse HEAD
+          if ($sha -cne $env:GITHUB_SHA) { throw 'Unexpected source commit.' }
+          $name = "xiuer-harness-spec-$sha"
+          $out = Join-Path $env:RUNNER_TEMP 'candidate'
+          $null = New-Item -ItemType Directory -Path $out
+          $zip = Join-Path $out "$name.zip"
+          git archive --format=zip --prefix="$name/" --output="$zip" HEAD -- README.md SPEC.md BRIDGE.md DELIVERY.md CONTRIBUTING.md contracts
+          if ($LASTEXITCODE -ne 0) { throw 'Could not export the specification.' }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'unpacked'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+          & (Join-Path $unpacked "$name/contracts/verify.ps1")
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
+          "Spec commit $sha / SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload candidate and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xiuer-harness-spec-${{ github.sha }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
