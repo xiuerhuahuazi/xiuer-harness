@@ -1,15 +1,20 @@
 //! Desktop ownership of the application lock and trusted adapter installation.
+mod desktop;
+pub use desktop::{builder, handle_event};
 use std::{
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
     process::Command,
 };
-use xiuer_harness::Runtime;
+use xiuer_harness::{Runtime, sessions::Sessions};
 
 pub struct DesktopRuntime {
     // Drop order matters: join the supervisor and reap the worker before unlocking.
     pub harness: Runtime,
+    pub sessions: Sessions,
+    projects: Vec<desktop::Project>,
+    available: bool,
     _lock: File,
 }
 
@@ -27,16 +32,19 @@ impl DesktopRuntime {
             TryLockError::Error(e) => e,
         })?;
         let (node, root) = installation(resources);
+        let entry = root.join("packages/pi-worker/dist/mock.js");
+        let available = node.is_file() && entry.is_file();
         let harness = Runtime::new(move || {
             let mut command = Command::new(&node);
-            command
-                .current_dir(&root)
-                .arg(root.join("packages/pi-worker/dist/mock.js"));
+            command.current_dir(&root).arg(&entry);
             Ok(command)
         })
         .map_err(|_| io::Error::other("cannot initialize supervisor"))?;
         Ok(Self {
             harness,
+            sessions: Sessions::default(),
+            projects: Vec::new(),
+            available,
             _lock: lock,
         })
     }

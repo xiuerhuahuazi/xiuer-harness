@@ -1,0 +1,259 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { draftError, type Message, type Project, type RunState, type Session, type Workbench } from "./workbench";
+
+type Workspace = { workspaceId: string; name: string; displayPath: string; mode: "read" };
+type Index = { projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean };
+export type Snapshot = {
+  sessionId: string; workspaceId: string; revision: number; title: string;
+  messages: Message[]; run: RunState | null;
+};
+
+export type Change = { sessionId: string; runId: string; revision: number } & (
+  | { type: "run.changed"; data: RunState & { title: string; user?: Message } }
+  | { type: "text.delta"; data: { messageId: string; delta: string } }
+  | { type: "message.final"; data: { messageId: string; text: string } }
+);
+
+type Reply<T> = { ok: true; data: T } | { ok: false; error: { code: string; message: string; retryable: boolean } };
+class CommandError extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
+}
+
+async function request<T>(command: string, fields: object = {}): Promise<T> {
+  const reply = await invoke<Reply<T>>("workbench", { request: { command, ...fields } });
+  if (!reply.ok) throw new CommandError(reply.error.code, reply.error.message);
+  return reply.data;
+}
+
+export const nativeBridge = {
+  list: () => request<Index>("workspace.list"),
+  pick: (temporary: boolean) => request<Workspace | null>(temporary ? "workspace.temporary" : "workspace.pick"),
+  open: (workspaceId: string) => request<Snapshot>("session.open", { workspaceId, provider: "mock", model: "fixture-v1" }),
+  snapshot: (sessionId: string) => request<Snapshot>("run.snapshot", { sessionId }),
+  subscribe: (sessionId: string, afterRevision: number, receive: (change: Change) => void) =>
+    request<null>("run.subscribe", { sessionId, afterRevision, channel: new Channel(receive) }),
+  start: (sessionId: string, clientRequestId: string, text: string) =>
+    request<RunState>("run.start", { sessionId, clientRequestId, text }),
+  cancel: (sessionId: string, runId: string) => request<RunState>("run.cancel", { sessionId, runId }),
+};
+
+function project(item: Workspace): Project {
+  return { id: item.workspaceId, name: item.name, path: item.displayPath };
+}
+
+function active(view: Snapshot) {
+  return view.run && ["starting", "running", "cancelling"].includes(view.run.state);
+}
+
+// Null signals a gap. Never guess what a missing event contained or resubmit on refresh.
+export function advance(view: Snapshot, change: Change): Snapshot | null {
+  if (view.sessionId !== change.sessionId || change.revision <= view.revision) return view;
+  if (change.revision !== view.revision + 1) return null;
+  const { revision, runId } = change;
+  if (change.type === "run.changed") {
+    const { user, title, ...run } = change.data;
+    if (run.runId !== runId || (!user && view.run?.runId !== runId)) return null;
+    return { ...view, revision, run, title, messages: user ? [...view.messages, user] : view.messages };
+  }
+  if (!view.run || view.run.runId !== runId || !active(view)) return null;
+  const { messageId } = change.data;
+  const messages = view.messages.slice();
+  const index = messages.findIndex(m => m.role === "assistant" && m.runId === runId && m.messageId === messageId);
+  const text = change.type === "text.delta" ? (messages[index]?.text ?? "") + change.data.delta : change.data.text;
+  messages[index === -1 ? messages.length : index] = { role: "assistant", messageId, runId, text };
+  return { ...view, revision, messages, run: { ...view.run, attempt: null } };
+}
+
+const suggestions = [
+  { icon: "tree", label: "试试流式回复", prompt: "你好，请演示本机流式回复。" },
+  { icon: "flask", label: "模拟重试", prompt: "/retry" },
+  { icon: "code", label: "等待我停止", prompt: "/wait" },
+] as const;
+
+// The WebView owns drafts and selection. Each Rust session owns one replaceable subscription.
+export class LocalClient {
+  private views = new Map<string, Snapshot>();
+  private projects: Project[] = [];
+  private drafts = new Map<string, string>();
+  private tokens = new Map<string, symbol>();
+  private selected = "";
+  private pending = new Map<string, { text: string; request: string }>();
+  private sending = false;
+  private loading = true;
+  private available = false;
+  private error?: string;
+  private listeners = new Set<() => void>();
+  private state = this.materialize();
+
+  constructor(private readonly api = nativeBridge) {}
+
+  listen = (callback: () => void) => {
+    this.listeners.add(callback);
+    return () => { this.listeners.delete(callback); };
+  };
+
+  snapshot = () => this.state;
+
+  private emit() {
+    this.state = this.materialize();
+    this.listeners.forEach(callback => callback());
+  }
+
+  private report(error: unknown) {
+    this.error = error instanceof CommandError ? error.message : "无法连接本机工作台，请重新同步。";
+    this.emit();
+  }
+
+  private materialize(): Workbench {
+    const sessions: Session[] = Array.from(this.views.values(), view => ({
+      id: view.sessionId, projectId: view.workspaceId, title: view.title,
+      messages: view.messages, run: view.run, draft: this.drafts.get(view.sessionId) ?? "",
+    }));
+    const session = sessions.find(s => s.id === this.selected) ?? sessions[0]
+      ?? { id: "", projectId: "", title: "开始", messages: [], draft: "" };
+    const playing = Array.from(this.views.values()).find(active)?.sessionId;
+    return {
+      projects: this.projects, sessions, session, playing, suggestions,
+      select: id => this.select(id),
+      create: id => { void this.open(id); },
+      edit: text => { this.drafts.set(session.id, text); this.emit(); },
+      submit: () => { void this.submit(session); },
+      stop: () => { void this.stop(session); },
+      local: {
+        pick: (temporary = false) => { void this.open(undefined, temporary); },
+        reconnect: () => { void this.restore(); },
+        sending: this.sending, loading: this.loading, available: this.available, error: this.error,
+      },
+    };
+  }
+
+  private select(id: string) {
+    if (!this.views.has(id)) return;
+    this.selected = id;
+    // Store only an opaque selection in the current navigation entry, never a prompt or path.
+    if (typeof history !== "undefined") history.replaceState({ session: id }, "");
+    this.emit();
+  }
+
+  async restore() {
+    this.loading = true;
+    this.error = undefined;
+    this.emit();
+    try {
+      const index = await this.api.list();
+      this.available = index.available;
+      if (!this.available) this.error = "此构建缺少模拟运行时。请打开本机演示版，或在源码目录运行 npm run desktop。";
+      this.projects = index.projects.map(project);
+      const chosen = typeof history === "undefined" ? undefined : history.state?.session;
+      this.selected = index.sessionIds.includes(chosen) ? chosen : index.activeSessionId ?? index.sessionIds[0] ?? "";
+      for (const id of index.sessionIds) await this.connect(id);
+    } catch (error) {
+      this.report(error);
+    } finally {
+      this.loading = false;
+      this.emit();
+    }
+  }
+
+  private async connect(id: string, initial?: Snapshot) {
+    const token = Symbol();
+    this.tokens.set(id, token);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const view = (attempt === 0 && initial) || await this.api.snapshot(id);
+      if (this.tokens.get(id) !== token) return;
+      this.views.set(id, view);
+      this.emit();
+      try {
+        await this.api.subscribe(id, view.revision, change => {
+          if (this.tokens.get(id) !== token) return;
+          const current = this.views.get(id)!;
+          const next = advance(current, change);
+          if (!next) {
+            void this.connect(id).catch(error => this.report(error));
+          } else if (current !== next) {
+            this.views.set(id, next);
+            this.emit();
+          }
+        });
+        return;
+      } catch (error) {
+        if (!(error instanceof CommandError) || error.code !== "RESYNC_REQUIRED") throw error;
+      }
+    }
+    throw new Error("snapshot expired");
+  }
+
+  // Also cover a lost terminal event with no subsequent revision to expose the gap.
+  async checkProgress() {
+    const id = this.state.playing;
+    if (!id || this.loading) return;
+    try {
+      const current = await this.api.snapshot(id);
+      if (current.revision > this.views.get(id)!.revision) await this.connect(id, current);
+    } catch (error) { this.report(error); }
+  }
+
+  async open(workspaceId?: string, temporary = false) {
+    if (this.loading || !this.available) return;
+    this.loading = true;
+    this.error = undefined;
+    this.emit();
+    try {
+      if (!workspaceId) {
+        const picked = await this.api.pick(temporary);
+        if (!picked) return;
+        workspaceId = picked.workspaceId;
+        this.projects = [project(picked), ...this.projects.filter(p => p.id !== workspaceId)];
+        const existing = this.state.sessions.find(s => s.projectId === workspaceId);
+        if (existing) return this.select(existing.id);
+      }
+      const view = await this.api.open(workspaceId);
+      await this.connect(view.sessionId, view);
+      this.select(view.sessionId);
+    } catch (error) { this.report(error); }
+    finally { this.loading = false; this.emit(); }
+  }
+
+  async submit(session: Session) {
+    const { id, draft } = session;
+    if (!id || !this.available || this.loading || this.sending || this.state.playing || draftError(draft)) return;
+    this.sending = true;
+    this.error = undefined;
+    this.emit();
+    try {
+      // A lost invoke reply is ambiguous. A manual retry of unchanged text must use the same key.
+      const previous = this.pending.get(id);
+      const request = previous?.text === draft ? previous.request : crypto.randomUUID();
+      this.pending.set(id, { text: draft, request });
+      const run = await this.api.start(id, request, draft);
+      this.pending.delete(id);
+      if (this.drafts.get(id) === draft) this.drafts.delete(id);
+      if (this.views.get(id)?.run?.runId !== run.runId) await this.connect(id);
+    } catch (error) {
+      if (error instanceof CommandError) this.pending.delete(id);
+      this.report(error);
+    } finally {
+      this.sending = false;
+      this.emit();
+    }
+  }
+
+  async stop(session: Session) {
+    if (!session.run || session.run.stopRequested || this.state.playing !== session.id) return;
+    try {
+      await this.api.cancel(session.id, session.run.runId);
+    } catch (error) { this.report(error); }
+  }
+}
+
+export function useLocal(): Workbench {
+  const [client] = useState(() => new LocalClient());
+  const state = useSyncExternalStore(client.listen, client.snapshot);
+  useEffect(() => {
+    void client.restore();
+    const timer = window.setInterval(() => void client.checkProgress(), 3000);
+    return () => window.clearInterval(timer);
+  }, [client]);
+  return state;
+}

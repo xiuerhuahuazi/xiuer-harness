@@ -1,12 +1,23 @@
-export type Project = { id: string; name: string };
+export type Project = { id: string; name: string; path?: string };
+
+export type RunState = {
+  runId: string;
+  state: "starting" | "running" | "cancelling" | "cancelled" | "interrupted" | "failed" | "completed";
+  stopRequested: boolean;
+  reason: string | null;
+  attempt: number | null;
+};
 
 export type Message = {
+  messageId?: string;
+  runId?: string;
   role: "user" | "assistant";
   text: string;
   stopped?: boolean;
 };
 
 export type Session = {
+  run?: RunState | null;
   id: string;
   projectId: string;
   title: string;
@@ -23,11 +34,28 @@ export interface Workbench {
   session: Session;
   suggestions: readonly Suggestion[];
   playing?: string;
+  local?: {
+    pick(temporary?: boolean): void;
+    reconnect(): void;
+    loading: boolean;
+    sending: boolean;
+    available: boolean;
+    error?: string;
+  };
   select(id: string): void;
   create(projectId: string): void;
   edit(text: string): void;
   submit(): void;
   stop(): void;
+}
+
+export function runLabel(run?: RunState | null) {
+  if (!run) return "等待发送";
+  if (run.attempt && run.state === "running") return `正在重试 · 第 ${run.attempt} 次`;
+  return {
+    starting: "正在启动模拟进程…", running: "正在模拟回复…", cancelling: "正在停止…",
+    completed: "已完成", cancelled: "已停止", failed: "模拟失败", interrupted: "已中断",
+  }[run.state];
 }
 
 export function sessionLabel(session: Session) {

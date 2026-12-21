@@ -14,14 +14,14 @@ async function* fixture(text: string, signal: AbortSignal): AsyncGenerator<Fixtu
     await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     return;
   }
-  if (text === "/retry") {
-    yield { kind: "agent_end" };
-    yield { kind: "run.retrying", delayMs: 250 };
-    await delay(250, undefined, { signal });
-  }
   const parts = ["这是离线模拟回复。", "请求已通过本机管道完成。"];
-  for (const part of parts) {
-    await delay(60, undefined, { signal });
+  for (const [index, part] of parts.entries()) {
+    if (index === 1 && text === "/retry") {
+      yield { kind: "agent_end" };
+      yield { kind: "run.retrying", delayMs: 1000 };
+      await delay(1000, undefined, { signal });
+    }
+    await delay(index === 0 ? 100 : 320, undefined, { signal });
     yield { kind: "text.delta", text: part };
   }
   yield { kind: "message.final", text: parts.join("") };

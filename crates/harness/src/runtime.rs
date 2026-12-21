@@ -57,7 +57,7 @@ pub struct Run {
 }
 
 enum Control {
-    Start(String, Sender<Result<Run, Fault>>),
+    Start(Option<String>, String, Sender<Result<Run, Fault>>),
     Cancel(String, Sender<bool>),
     Shutdown,
 }
@@ -83,12 +83,16 @@ impl Runtime {
     }
 
     pub fn start(&self, text: &str) -> Result<Run, Fault> {
+        self.start_for(None, text)
+    }
+
+    pub(crate) fn start_for(&self, session: Option<String>, text: &str) -> Result<Run, Fault> {
         if text.len() > 32 * 1024 || text.trim().is_empty() {
             return Err(Fault::BadRequest);
         }
         let (tx, rx) = bounded(1);
         self.controls
-            .send(Control::Start(text.to_owned(), tx))
+            .send(Control::Start(session, text.to_owned(), tx))
             .map_err(|_| Fault::Unavailable)?;
         rx.recv().map_err(|_| Fault::Unavailable)?
     }
@@ -174,7 +178,9 @@ impl Driver {
             select_biased! {
                 recv(wake) -> _ => continue,
                 recv(controls) -> command => match command {
-                    Ok(Control::Start(text, reply)) => { let _ = reply.send(self.start(text,&launch)); }
+                    Ok(Control::Start(session, text, reply)) => {
+                        let _ = reply.send(self.start(session, text, &launch));
+                    }
                     Ok(Control::Cancel(run, reply)) => {
                         let matches = self.job.as_ref().is_some_and(|job| job.id == run);
                         if matches && let Err(fault) = self.cancel() { self.interrupt(fault); }
@@ -194,11 +200,20 @@ impl Driver {
 
     fn start(
         &mut self,
+        session: Option<String>,
         text: String,
         launch: impl Fn() -> io::Result<Command>,
     ) -> Result<Run, Fault> {
         if self.job.is_some() {
             return Err(Fault::Busy);
+        }
+        // Browsing a session never displaces a worker. A new submission can switch idle pipes.
+        if let Some(session) = session
+            && self.session != session
+        {
+            self.shutdown();
+            self.retire();
+            self.session = session;
         }
         let run_id = id()?;
         if self.worker.is_none() {

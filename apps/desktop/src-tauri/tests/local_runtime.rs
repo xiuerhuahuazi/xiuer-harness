@@ -105,9 +105,28 @@ fn real_node_retries_then_streams_exactly_one_final() {
     }
     let run = host.start("/retry").unwrap();
     assert_eq!(next(&run), Event::Started);
+    let Event::Delta { message_id, text } = next(&run) else {
+        panic!("missing first delta")
+    };
     assert!(matches!(next(&run), Event::Retrying { attempt: 1, .. }));
     assert!(matches!(host.start("another"), Err(Fault::Busy)));
-    assert_stream(&run, 2);
+    let Event::Delta {
+        message_id: continued,
+        text: second,
+    } = next(&run)
+    else {
+        panic!("missing second delta")
+    };
+    assert_eq!(continued, message_id);
+    assert_eq!(
+        next(&run),
+        Event::Final {
+            message_id,
+            text: text + &second
+        }
+    );
+    assert_eq!(next(&run), Event::Finished(Outcome::Completed));
+    assert!(run.events.recv_timeout(Duration::from_secs(1)).is_err());
     let followup = host.start("again").unwrap();
     assert_eq!(run.epoch, followup.epoch);
     assert_ne!(run.id, followup.id);
@@ -326,4 +345,165 @@ fn handshake_timeout_does_not_require_a_reader_event() {
         Event::Finished(Outcome::Interrupted(Fault::Timeout))
     );
     assert!(start.elapsed() >= Duration::from_secs(10));
+}
+
+use xiuer_harness::sessions::{Error as SessionError, Sessions, Snapshot, Update};
+
+fn wait_for_session(sessions: &Sessions, id: &str, state: &str) -> Snapshot {
+    let start = Instant::now();
+    loop {
+        let view = sessions.snapshot(id).unwrap();
+        if view.run.as_ref().is_some_and(|r| r.state == state) {
+            return view;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "waiting for {state}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn client_request_replays_survive_completion_and_never_queue_a_second_run() {
+    let sandbox = Sandbox::new();
+    let service = sandbox.open();
+    let book = &service.sessions;
+    let host = &service.harness;
+    let a = book.open("example").unwrap().session_id;
+    let b = book.open("other").unwrap().session_id;
+    for text in ["　 ", &"你".repeat(10923)] {
+        assert_eq!(
+            book.start(host, &a, "id", text),
+            Err(SessionError::BadRequest)
+        );
+    }
+    assert!(book.snapshot(&a).unwrap().messages.is_empty());
+    let accepted = book.start(host, &a, "id", "/wait").unwrap();
+    wait_for_session(book, &a, "running");
+    assert_eq!(
+        book.start(host, &a, "id", "/wait").unwrap().run_id,
+        accepted.run_id
+    );
+    assert_eq!(
+        book.start(host, &a, "id", "different"),
+        Err(SessionError::BadRequest)
+    );
+    assert_eq!(book.start(host, &b, "id", "other"), Err(SessionError::Busy));
+    assert_eq!(
+        book.cancel(host, &b, &accepted.run_id),
+        Err(SessionError::BadRequest)
+    );
+    assert_eq!(book.active().as_deref(), Some(a.as_str()));
+    for _ in 0..2 {
+        assert!(
+            book.cancel(host, &a, &accepted.run_id)
+                .unwrap()
+                .stop_requested
+        );
+    }
+    let stopped = wait_for_session(book, &a, "cancelled");
+    assert_eq!(stopped.messages.len(), 1);
+    assert!(book.snapshot(&b).unwrap().messages.is_empty());
+    let next = book
+        .start(host, &b, "id", &("你".repeat(10922) + "ab"))
+        .unwrap();
+    assert_ne!(next.run_id, accepted.run_id);
+    assert_eq!(
+        book.start(host, &a, "id", "/wait").unwrap(),
+        stopped.run.unwrap()
+    );
+    assert_eq!(book.active().as_deref(), Some(b.as_str()));
+    assert_eq!(wait_for_session(book, &b, "completed").messages.len(), 2);
+    assert!(book.active().is_none());
+}
+
+#[test]
+fn snapshot_then_subscribe_replays_the_gap_and_final_replaces_partial_text() {
+    let sandbox = Sandbox::new();
+    let service = sandbox.open();
+    let book = &service.sessions;
+    let id = book.open("example").unwrap().session_id;
+    let run = book
+        .start(&service.harness, &id, "request", "/retry")
+        .unwrap();
+    let before = wait_for_session(book, &id, "running");
+    let after = wait_for_session(book, &id, "completed");
+    let (tx, rx) = std::sync::mpsc::channel();
+    book.subscribe(&id, before.revision, move |e| tx.send(e).is_ok())
+        .unwrap();
+    let changes: Vec<_> = rx.try_iter().collect();
+    assert_eq!(changes.len() as u64, after.revision - before.revision);
+    for (i, change) in changes.iter().enumerate() {
+        assert_eq!(change.session_id, id);
+        assert_eq!(change.run_id, run.run_id);
+        assert_eq!(change.revision, before.revision + i as u64 + 1);
+    }
+    assert!(
+        changes
+            .iter()
+            .any(|e| matches!(&e.update, Update::Run {run,..} if run.attempt == Some(1)))
+    );
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|e| matches!(e.update, Update::Final { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(after.messages.len(), 2);
+    assert_eq!(
+        after.messages[1].text,
+        "这是离线模拟回复。请求已通过本机管道完成。"
+    );
+    assert_eq!(book.snapshot(&id).unwrap().revision, after.revision);
+    assert_eq!(
+        book.subscribe(&id, after.revision + 1, |_| true),
+        Err(SessionError::Resync)
+    );
+}
+
+#[test]
+fn expired_event_history_requires_a_snapshot_and_crashes_are_visible() {
+    let book = Sessions::default();
+    let id = book.open("example").unwrap().session_id;
+    let host = faulty("crash");
+    book.start(&host, &id, "first", "lost").unwrap();
+    let lost = wait_for_session(&book, &id, "interrupted");
+    assert!(lost.run.unwrap().reason.is_some());
+    assert_eq!(lost.messages[1].text, "unfinished");
+    let stream = faulty("stream");
+    book.start(&stream, &id, "retry", "retry").unwrap();
+    let restored = wait_for_session(&book, &id, "completed");
+    assert_eq!(restored.messages.len(), 4);
+    assert_eq!(restored.messages[3].text.chars().count(), 10000);
+    assert_eq!(book.subscribe(&id, 0, |_| true), Err(SessionError::Resync));
+    assert!(book.subscribe(&id, restored.revision, |_| true).is_ok());
+}
+
+#[test]
+fn a_stopping_job_keeps_the_global_slot_until_the_terminal_receipt() {
+    let book = Sessions::default();
+    let host = faulty("frozen");
+    let a = book.open("a").unwrap().session_id;
+    let b = book.open("b").unwrap().session_id;
+    let run = book.start(&host, &a, "client", "hold").unwrap();
+    wait_for_session(&book, &a, "running");
+    for _ in 0..2 {
+        assert_eq!(
+            book.cancel(&host, &a, &run.run_id).unwrap().state,
+            "cancelling"
+        );
+    }
+    assert_eq!(
+        book.start(&host, &b, "id", "blocked"),
+        Err(SessionError::Busy)
+    );
+    assert_eq!(book.snapshot(&b).unwrap().revision, 0);
+    assert_eq!(
+        book.start(&host, &a, "client", "hold").unwrap().state,
+        "cancelling"
+    );
+    wait_for_session(&book, &a, "interrupted");
+    assert!(book.active().is_none());
 }

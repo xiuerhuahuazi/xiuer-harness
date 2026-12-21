@@ -40,6 +40,8 @@ try {
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo test --locked --workspace
+    # The T03 demo uses the development toolchain. Release builds only trust installed resources.
+    cargo build --locked -p xiuer-desktop
     cargo build --locked --workspace --release
 
     if ($IsMacOS) {
@@ -47,13 +49,16 @@ try {
         Push-Location apps/desktop
         try {
             & ../../node_modules/.bin/tauri bundle --ci --bundles app --no-sign --no-binary-patching
+            & ../../node_modules/.bin/tauri bundle --debug --ci --bundles app --no-sign --no-binary-patching
         } finally {
             Pop-Location
         }
-        $app = 'target/release/bundle/macos/xiuer-harness.app'
-        codesign --force --sign - $app
-        codesign --verify --strict $app
-        Write-Output "Verified $app"
+        foreach ($profile in 'release', 'debug') {
+            $app = "target/$profile/bundle/macos/xiuer-harness.app"
+            codesign --force --sign - $app
+            codesign --verify --strict $app
+            Write-Output "Verified $app"
+        }
     }
 
     foreach ($file in 'apps/desktop/ui/dist/index.html', 'packages/pi-worker/dist/index.js', $binary) {
