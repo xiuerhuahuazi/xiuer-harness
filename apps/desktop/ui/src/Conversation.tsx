@@ -19,8 +19,9 @@ export function Conversation({
   const error = draftError(draft);
   const active = playing === session.id;
   const online = session.selection?.provider === "openai";
+  const ollama = session.selection?.provider === "ollama";
   const locked = !!(session.historyError || session.workspaceAvailable === false || playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
-  const stopTitle = online ? "停止任务" : "停止模拟";
+  const stopTitle = online || ollama ? "停止任务" : "停止模拟";
   const composing = useRef(false);
 
   useEffect(() => {
@@ -56,13 +57,13 @@ export function Conversation({
                 {message.role === "assistant" && (
                   <div className="speaker">
                     <img src="/mark.svg" alt="" width="23" height="23" />Xiuer
-                    <span>{online ? "OpenAI" : message.stopped ? "模拟已停止" : "模拟回复"}</span>
+                    <span>{online ? "OpenAI" : ollama ? "本机 Qwen3 8B" : message.stopped ? "模拟已停止" : "模拟回复"}</span>
                   </div>
                 )}
                 {message.text && <p>{message.text}</p>}
               </article>
             ))}
-            {active && <p className="progress" role="status">{local ? runLabel(session.run, online) : "正在模拟回复…"}</p>}
+            {active && <p className="progress" role="status">{local ? runLabel(session.run, session.selection?.provider) : "正在模拟回复…"}</p>}
             {!active && session.run?.reason && <div className="outcome" role="status">
               {session.run.reason}
               {online && <button onClick={settings}>打开设置</button>}
@@ -105,7 +106,7 @@ export function Conversation({
             }} />
           <div className="toolbar">
             <button className="mode" onClick={local ? settings : details} title={local ? "模型与授权" : "查看会话详情"}>
-              <Icon name="layers" size={17} />{modelLabel(session.selection)}{local && <Icon name="down" size={13} />}
+              <Icon name={ollama ? "laptop" : "layers"} size={17} />{modelLabel(session.selection)}{local && <Icon name="down" size={13} />}
             </button>
             <span className="mode"><Icon name="shield" size={16} />只读</span>
             {active ? (
@@ -122,7 +123,7 @@ export function Conversation({
           </div>
         </div>
         {draft && error && <p className="error" role="alert">{error}</p>}
-        {empty && (!online || !draft) && (
+        {empty && ((!online && !ollama) || !draft) && (
           <div className="suggestions" aria-label="建议任务">
             {suggestions.map(item => (
               <button key={item.label} onClick={() => {

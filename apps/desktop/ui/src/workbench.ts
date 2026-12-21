@@ -1,11 +1,12 @@
 export type Project = { id: string; name: string; path?: string };
-export type Selection = { provider: "mock" | "openai"; model: string };
+export type Selection = { provider: "mock" | "openai" | "ollama"; model: string };
 export type Providers = {
   models: Selection[]; defaultModel: Selection; configured: boolean | null;
   grants: string[]; disclosureVersion: string;
 };
 
 export function modelLabel(selection?: Selection) {
+  if (selection?.provider === "ollama") return "本机 Qwen3 8B";
   return selection?.provider === "openai" ? selection.model
     : selection?.model === "sdk-fixture" ? "Pi SDK 模拟" : "离线模拟";
 }
@@ -73,12 +74,13 @@ export interface Workbench {
   stop(): void;
 }
 
-export function runLabel(run?: RunState | null, online = false) {
+export function runLabel(run?: RunState | null, provider: Selection["provider"] = "mock") {
   if (!run) return "等待发送";
   if (run.attempt && run.state === "running") return `正在重试 · 第 ${run.attempt} 次`;
   return {
-    starting: online ? "正在启动 Pi SDK…" : "正在启动模拟进程…",
-    running: online ? "正在等待 OpenAI 回复…" : "正在模拟回复…", cancelling: "正在停止…",
+    starting: provider === "mock" ? "正在启动模拟进程…" : "正在启动 Pi SDK…",
+    running: provider === "ollama" ? "正在等待本机 Qwen 回复…" : provider === "openai" ? "正在等待 OpenAI 回复…" : "正在模拟回复…",
+    cancelling: "正在停止…",
     completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "已中断",
   }[run.state];
 }

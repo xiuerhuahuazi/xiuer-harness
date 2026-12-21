@@ -25,6 +25,7 @@ export function App({ workbench, platform, desktopWindow }: {
   const { projects, sessions, session, playing, suggestions, edit, submit, stop, local } = workbench;
   const project = projects.find(item => item.id === session.projectId);
   const online = session.selection?.provider === "openai";
+  const ollama = session.selection?.provider === "ollama";
 
   const [modal, setModal] = useState<"search" | "settings" | "navigation" | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -103,7 +104,7 @@ export function App({ workbench, platform, desktopWindow }: {
             {project && <><Icon name="right" size={14} /><strong className="truncate">{session.title}</strong></>}
           </div>
           <button className="local" title="查看本机状态" onClick={() => setDetails(!details)}>
-            <i />{online ? "OpenAI" : local ? "本机模拟" : "本机预览"}
+            <i />{online ? "OpenAI" : ollama ? "本机 Qwen" : local ? "本机模拟" : "本机预览"}
           </button>
           <button className="icon-button" aria-label="会话详情" title="会话详情"
             aria-expanded={details} onClick={() => setDetails(!details)}>
@@ -133,6 +134,7 @@ export function App({ workbench, platform, desktopWindow }: {
               details={() => setDetails(true)} settings={settings} />
           )}
           <footer>{online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
+            : ollama ? "本机 Ollama · 对话仅发送到这台电脑，不读取项目文件"
             : local ? "离线模拟 · 历史仅保存在本机，不读取项目文件" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
         </div>
         {details && !drawer && panel}

@@ -37,7 +37,7 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 主窗口本地页面通过 `invoke("workbench", { request })` 发送带 `command` 的对象。Rust 依据调用来源核对窗口标签和本地来源，拒绝未知字段和命令。现有窗口权限不变。具体字段由 `apps/desktop/ui/src/local.ts` 和 `apps/desktop/src-tauri/src/desktop.rs` 绑定，原生窗口测试覆盖实际序列化。
 
 - `workspace.pick` 无路径入参，取消返回 null。演示专用 `workspace.temporary` 无入参，直接选取系统临时目录。两者返回 `workspaceId, name, displayPath, mode`。`workspace.list` 返回本机 `projects, sessionIds, activeSessionId, available, defaultModel, grants, historyPath`。缺少本机运行环境时禁止发送。
-- `provider.list` 返回 `models, defaultModel, configured, disclosureVersion, grants`。模型以 `{provider, model}` 表示。唯一在线提供商为 `openai`，其 configured 为布尔值，凭据库状态不可用时为 null。grants 列出本次应用进程中已允许该提供商的工作区编号。查询不请求网络。
+- `provider.list` 返回 `models, defaultModel, configured, disclosureVersion, grants`。模型以 `{provider, model}` 表示。本机 `ollama` 选项无需密钥。configured 只表示在线提供商 `openai` 的凭据状态，凭据库不可用时为 null。grants 列出本次应用进程中已允许该提供商的工作区编号。查询不请求网络。
 - `provider.configure` 仅接收 `openai` 和 `set` 或 `remove`。先回收持有旧凭据的适配器，原生对话框关闭前禁止新任务。成功保存、替换或移除后清空所有项目的 OpenAI 授权。取消保留原状态，结果仅含 configured。WebView 提交密钥字段会被拒绝。
 - `consent.decide` 要求已有在线会话的工作区、`openai`、`openai-v1` 和布尔值 allow。撤回时同步回收该工作区的在线进程，包括启动中的请求。返回更新后的 grants。无同意时 `run.start` 返回 `CONSENT_REQUIRED`，不查询密钥。密钥缺失返回 `AUTH_REQUIRED`，不启动进程或记录用户消息。
 - `session.list` 按项目返回最近更新的会话，每页最多 50 条。下一页使用上一页的 nextCursor，结束时为 null。标题从本机对话投影生成。
@@ -99,11 +99,20 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 | --- | --- | --- | --- |
 | mock | fixture-v1 | dist/mock.js | 仅开发构建，T02 的重试与停止样例 |
 | mock | sdk-fixture | dist/sdk.js | 仅开发构建，Pi SDK 消费内存 SSE 响应 |
+| ollama | qwen3-8b:latest | dist/sdk.js | 手动选择的本机模型，限回环接口，无外部凭据 |
 | openai | gpt-5-mini、gpt-4.1-mini | dist/sdk.js | 用户手动配置并授权，限直连 `https://api.openai.com/v1/responses` |
 
 入口相对于受信的 `packages/pi-worker`。清空环境后只传必要系统变量、私有 home、私有 agentDir、逻辑 cwd 和关闭模型发现的标志。在线启动额外传入专用凭据变量，适配器在导入 SDK 前删除变量，只向内存模型运行时设置所选提供商的凭据。命令行、v1 帧、会话快照和错误中都不含该凭据。
 
 SDK 使用空的资源加载器、内存设置和由适配器装载的 Pi 会话树。拒绝模型回退，校验 SDK 实际提供商、模型和 `getActiveToolNames()`。不展开斜杠命令、技能和模板。剔除系统提示中的路径和环境段落。流式增量和最终消息由同一订阅产生，收到 `agent_settled` 且有有效回复才完成。工具仅向 Rust 请求，当前一律拒绝。错误用固定原因码分类，界面只展示受控提示。参见[合成在线协议样例](contracts/examples/09-provider.jsonl)和[非法帧](contracts/examples/invalid-frames.jsonl)。
+
+### 本机 Ollama 绑定
+
+v1 的 `session.open` 与 `session.ready` 允许 `provider=ollama`，模型固定为 `qwen3-8b:latest`。入口地址、API 密钥和任意模型标签不能由页面或会话帧指定。参见[合成本机样例](contracts/examples/11-local-qwen.jsonl)。切换提供商新建应用会话和独立 Pi 树。恢复只读投影时不查询服务。
+
+适配器使用 Pi 的 `openai-completions` 接口。每次提交推理前仅向 `http://127.0.0.1:11434/api/show` 发送模型标签，核验本机来源、Qwen3 系列、对话及工具能力。核验通过后向同地址的 `/v1/chat/completions` 提交当前分支上下文，消费 SSE 文本增量。请求不附带鉴权头、Cookie、项目路径或开发者配置，禁止跟随重定向。停止信号同时约束模型查询和流式请求。服务不可达返回 NETWORK，模型缺失或能力不匹配返回 MODEL_UNAVAILABLE，远程标记或无法确认的配置返回 CONFIG_ERROR。
+
+本次沿用 SQLite v1 和 Pi 树格式。遇到当前构建不认识的提供商或模型时保留私有记录，从可用会话和分页中排除该项，不自动替换为其他模型。
 
 ### B2　消息字段
 

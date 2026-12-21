@@ -54,13 +54,14 @@ pub struct RunState {
 }
 
 impl RunState {
-    fn recovered(run: xiuer_store::Run) -> Self {
+    fn recovered(run: xiuer_store::Run, selection: Model) -> Self {
         let (state, reason) = match run.state.as_str() {
             "completed" => ("completed", None),
             "cancelled" => ("cancelled", Some("任务已停止。")),
             "failed" => (
                 "failed",
                 Some(provider::failure_message(
+                    selection,
                     run.error.as_deref().unwrap_or_default(),
                 )),
             ),
@@ -276,7 +277,7 @@ impl Session {
                     Outcome::Completed | Outcome::Handled => ("completed", None),
                     Outcome::Cancelled => ("cancelled", Some("任务已停止。")),
                     Outcome::Failed(failure) => {
-                        let reason = provider::failure_message(&failure);
+                        let reason = provider::failure_message(self.snapshot.selection, &failure);
                         code = Some(failure);
                         ("failed", Some(reason))
                     }
@@ -285,7 +286,10 @@ impl Session {
                         Some(match fault {
                             Fault::Timeout => "适配器响应超时，任务已中断。",
                             Fault::WorkerLost => "适配器已断开，任务已中断。",
-                            Fault::ToolsetMismatch => provider::failure_message("TOOLSET_MISMATCH"),
+                            Fault::ToolsetMismatch => provider::failure_message(
+                                self.snapshot.selection,
+                                "TOOLSET_MISMATCH",
+                            ),
                             Fault::SlowConsumer => "接收进度超时，任务已中断。",
                             _ => "适配器返回了异常消息，任务已中断。",
                         }),
@@ -363,8 +367,14 @@ impl Sessions {
                 .iter()
                 .find(|w| w.id == row.workspace_id)
                 .ok_or(Error::Database)?;
-            let run = index.latest(&row.id)?.map(RunState::recovered);
-            let selection = Model::stored(&row.provider, &row.model)?;
+            // An unsupported provider must not prevent opening the remaining histories.
+            // Keep its index and tree intact for a compatible build.
+            let Ok(selection) = Model::stored(&row.provider, &row.model) else {
+                continue;
+            };
+            let run = index
+                .latest(&row.id)?
+                .map(|r| RunState::recovered(r, selection));
             let snapshot = Snapshot {
                 session_id: row.id,
                 workspace_id: row.workspace_id,
@@ -748,7 +758,7 @@ impl Sessions {
                         .requests
                         .get(request)
                         .map(|(_, state)| state.clone())
-                        .unwrap_or_else(|| RunState::recovered(previous)));
+                        .unwrap_or_else(|| RunState::recovered(previous, s.snapshot.selection)));
                 }
                 Err(xiuer_store::Error::Unsafe) => return Err(Error::BadRequest),
                 Err(e) => return Err(e.into()),

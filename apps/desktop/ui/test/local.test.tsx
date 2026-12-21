@@ -259,3 +259,34 @@ test("A08 blocked sessions render recovery status and cannot submit a previous p
     assert.equal(client.snapshot().session.draft, "保留");
   }
 });
+
+test("A06 Qwen has its own session, visible local state and no cloud credential requirement", async () => {
+  const qwen = { provider: "ollama", model: "qwen3-8b:latest" } as const;
+  const sent: string[] = [];
+  const client = new LocalClient(bridge({
+    async snapshot(id) { return id === "a" ? { ...after, ...online } : { ...before, sessionId: id, ...qwen }; },
+    async open(workspace, selected) {
+      assert.deepEqual(selected, qwen);
+      assert.equal(workspace, project.workspaceId);
+      return { ...blank, ...qwen, sessionId: "local" };
+    },
+    async start(id, _, text) { sent.push(id + " " + text); return running; },
+  }));
+  await client.restore();
+  client.snapshot().edit("保留原草稿");
+  await client.choose(client.snapshot().session, qwen);
+  assert.equal(client.snapshot().session.id, "local");
+  assert.equal(client.snapshot().session.draft, "");
+  assert.equal(client.snapshot().session.messages.length, 0);
+  assert.equal(sent.length, 0);
+  const app = () => renderToStaticMarkup(<App platform="MacIntel" workbench={client.snapshot()} />);
+  assert.match(app(), /本机 Qwen3 8B.*填入测试消息.*本机 Ollama/);
+  assert.doesNotMatch(app(), /设置密钥与发送授权|尚未允许向 OpenAI|模拟回复|模拟重试/);
+  client.snapshot().edit("test local");
+  await client.submit(client.snapshot().session);
+  assert.deepEqual(sent, ["local test local"]);
+  assert.match(app(), /正在等待本机 Qwen 回复.*停止任务/);
+  client.snapshot().select("a");
+  assert.equal(client.snapshot().session.draft, "保留原草稿");
+  assert.equal(client.snapshot().session.messages.length, 2);
+});

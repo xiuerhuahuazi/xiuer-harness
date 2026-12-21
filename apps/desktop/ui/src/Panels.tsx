@@ -65,11 +65,12 @@ export function Details({ project, session, close, stop, dragRegion, path, local
       <dl>
         <div><dt>工作区权限</dt><dd>默认只读</dd></div>
         <div><dt>{local ? "模型" : "引擎适配器"}</dt><dd>{local ? modelLabel(session.selection) : "未启动"}</dd></div>
-        {local && <div><dt>任务状态</dt><dd>{runLabel(session.run, online)}</dd></div>}
+        {local && <div><dt>任务状态</dt><dd>{runLabel(session.run, session.selection?.provider)}</dd></div>}
         <div><dt>文件工具</dt><dd>未开放</dd></div>
       </dl>
       <p>{online ? "已选择 OpenAI API。授权后发送对话可能产生费用，当前未开放文件读取。"
-        : local ? "临时目录只用于标识项目。模拟进程不读取文件，也不会连接在线模型。"
+        : session.selection?.provider === "ollama" ? "当前会话通过本机 Ollama 运行。首次加载模型可能需要一些时间。"
+        : local ? "临时目录只用于标识项目。模拟进程不读取项目文件，也不会连接在线模型。"
         : "当前为离线预览。项目和回复均为示例，未打开本机目录，也不会向模型发送内容。"}</p>
       {clear && <div className="clear-section">
         <button className="clear-history" onClick={clear} disabled={clearDisabled}>清除本机会话</button>
@@ -89,6 +90,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
   const [tab, setTab] = useState<"models" | "general" | "history">("models");
   const { local, session, playing } = workbench;
   const catalog = local?.providers;
+  const ollama = session.selection?.provider === "ollama";
   const online = session.selection?.provider === "openai";
   const locked = !!(playing || local?.loading || local?.sending || local?.updating);
   return (
@@ -112,16 +114,19 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
             <h3 className="truncate" title={project}>{project} · 当前模型</h3>
             <div className="model-list">
               {catalog.models.map(item => (
-                <button key={item.model} data-model={item.model} disabled={locked}
+                <button key={item.model} data-provider={item.provider} data-model={item.model} disabled={locked}
                   aria-pressed={session.selection?.model === item.model} onClick={() => local.choose(item)}>
-                  <Icon name={item.provider === "openai" ? "layers" : "flask"} size={16} />
-                  <span>{modelLabel(item)}<small>{item.provider === "openai" ? "OpenAI API" : item.model}</small></span>
+                  <Icon name={item.provider === "ollama" ? "laptop" : item.provider === "openai" ? "layers" : "flask"} size={16} />
+                  <span>{modelLabel(item)}<small>{item.provider === "openai" ? "OpenAI API"
+                    : item.provider === "ollama" ? "Ollama · " + item.model : item.model}</small></span>
+                  {item.provider === "ollama" && <small className="local-badge">无需密钥</small>}
                 </button>
               ))}
             </div>
+            {ollama && <p className="ollama-note">请在本机启动 Ollama 并准备好上方模型。发送时仅连接 127.0.0.1:11434，首次加载可能较慢。</p>}
             <p>切换提供商会新开会话，原消息和草稿留在原会话。同一提供商换模型会保留当前分支的对话。</p>
           </> : <p>打开临时项目后即可选择模型和管理发送授权。</p>}
-          <div className="credential-row">
+          {!ollama && <div className="credential-row">
             <div><strong>OpenAI API 密钥</strong>
               <small>{catalog.configured === null ? "凭据库不可用" : catalog.configured ? "已保存到本机" : "尚未配置"}</small>
             </div>
@@ -129,7 +134,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
               onClick={() => local.credential("remove")}>移除</button>}
             <button disabled={locked} onClick={() => local.credential("set")}>
               {catalog.configured ? "替换密钥" : "添加密钥"}</button>
-          </div>
+          </div>}
           {(online || local.allowed) && <div className="disclosure">
             <strong><Icon name="shield" size={16} />{local.allowed ? "已允许发送" : "发送前确认"} · OpenAI
               {online && " / " + session.selection?.model}</strong>
@@ -140,7 +145,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
                   onClick={() => local.consent(true)}>允许本项目发送至 OpenAI</button>}
           </div>}
           {playing && <p>任务运行期间无法更换模型或密钥。</p>}
-          <p>密钥只在系统窗口输入。保存和授权均不会自动发送消息。</p>
+          {!ollama && <p>密钥只在系统窗口输入。保存和授权均不会自动发送消息。</p>}
         </>}
       </section> : <>
       <h3>外观</h3>

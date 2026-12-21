@@ -19,6 +19,10 @@ const TEST: Model = Model {
     provider: "mock",
     model: "sdk-fixture",
 };
+pub const QWEN: Model = Model {
+    provider: "ollama",
+    model: "qwen3-8b:latest",
+};
 const OPENAI: &[Model] = &[
     Model {
         provider: "openai",
@@ -36,6 +40,7 @@ pub fn catalog() -> Vec<Model> {
         models.extend([MOCK, TEST]);
     }
     models.extend(OPENAI);
+    models.push(QWEN);
     models
 }
 
@@ -49,7 +54,7 @@ impl Model {
 
     // Keep previously created demo sessions readable even when the build hides their models.
     pub(crate) fn stored(provider: &str, model: &str) -> Result<Self, Error> {
-        [MOCK, TEST]
+        [MOCK, TEST, QWEN]
             .into_iter()
             .chain(OPENAI.iter().copied())
             .find(|p| p.provider == provider && p.model == model)
@@ -80,7 +85,20 @@ pub(crate) struct Archive {
     pub revision: u64,
 }
 
-pub(crate) fn failure_message(code: &str) -> &'static str {
+pub(crate) fn failure_message(model: Model, code: &str) -> &'static str {
+    if model == QWEN {
+        match code {
+            "NETWORK" => return "无法连接本机 Ollama，请检查服务是否已在 127.0.0.1:11434 启动。",
+            "MODEL_UNAVAILABLE" => {
+                return "本机未找到可用的 qwen3-8b:latest，请在 Ollama 中核对模型和工具支持。";
+            }
+            "CONFIG_ERROR" | "AUTH_REQUIRED" => {
+                return "无法确认本机 Ollama 服务或模型来源，请检查本地配置。";
+            }
+            "PROVIDER_ERROR" => return "本机 Qwen 未完成回复，请检查 Ollama 的运行状态和可用内存。",
+            _ => (),
+        }
+    }
     match code {
         "SESSION_UNAVAILABLE" => "历史文件缺失或与本机会话不匹配，已阻止发送。",
         "IO_ERROR" => "保存本机会话失败，请检查磁盘空间和权限。",

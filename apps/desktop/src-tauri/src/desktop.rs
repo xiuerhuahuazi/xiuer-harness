@@ -439,10 +439,12 @@ async fn browse(window: &WebviewWindow, request: Request) -> Result<Value, Error
                 if !index.workspaces()?.iter().any(|p| p.id == workspace_id) {
                     return Err(Error::BadRequest);
                 }
+                // Ignore histories belonging to providers this build cannot open.
+                let visible: std::collections::HashSet<_> = sessions.list().into_iter().collect();
                 let rows = index
                     .sessions()?
                     .into_iter()
-                    .filter(|s| s.workspace_id == workspace_id)
+                    .filter(|s| s.workspace_id == workspace_id && visible.contains(&s.id))
                     .collect::<Vec<_>>();
                 let offset = match cursor {
                     Some(id) => {

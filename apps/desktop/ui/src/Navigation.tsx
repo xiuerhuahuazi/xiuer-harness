@@ -56,7 +56,8 @@ export function Navigation({
                 aria-current={item.id === selected.id ? "page" : undefined} onClick={() => select(item.id)}>
                 <span className="truncate">{sessionLabel(item)}</span>
                 {item.id === playing ? <small>运行中</small> : item.draft ? <small>草稿</small>
-                  : item.selection?.provider === "openai" && <small>OpenAI</small>}
+                  : item.selection?.provider === "ollama" ? <small>本机 Qwen</small>
+                    : item.selection?.provider === "openai" && <small>OpenAI</small>}
               </button>
             ))}
           </section>

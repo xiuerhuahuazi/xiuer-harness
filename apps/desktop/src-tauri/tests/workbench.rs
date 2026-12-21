@@ -8,6 +8,9 @@ fn main() {
     use tauri::Manager;
     use xiuer_desktop::{DesktopRuntime, builder, handle_event};
 
+    // Explicit developer-only check. Normal cargo test never contacts a model service.
+    let local_qwen = std::env::args().any(|arg| arg == "--local-qwen");
+    assert!(!local_qwen || std::env::var_os("CI").is_none());
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target")
         .canonicalize()
@@ -23,7 +26,7 @@ fn main() {
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    smoke(window, &reopen)
+                    smoke(window, &reopen, local_qwen)
                 }));
                 handle.exit(i32::from(result.is_err()));
             });
@@ -34,13 +37,19 @@ fn main() {
     let status = app.run_return(handle_event);
     fs::remove_dir_all(data).unwrap();
     assert_eq!(status, 0);
+    if local_qwen {
+        println!(
+            "PASS  Local Ollama Qwen in a new workbench session, one fixed prompt and read-only recovery."
+        );
+        return;
+    }
     println!(
         "PASS  Native workbench, real IPC and adapter, refresh, cancellation, Pi SDK, model switch, consent gate and offline history recovery."
     );
 }
 
 #[cfg(debug_assertions)]
-fn smoke(window: tauri::WebviewWindow, data: &std::path::Path) {
+fn smoke(window: tauri::WebviewWindow, data: &std::path::Path, local_qwen: bool) {
     use std::{
         sync::mpsc,
         thread,
@@ -62,7 +71,7 @@ fn smoke(window: tauri::WebviewWindow, data: &std::path::Path) {
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(15),
+                start.elapsed() < Duration::from_secs(if local_qwen { 90 } else { 15 }),
                 "waiting for {query}"
             );
             thread::sleep(Duration::from_millis(35));
@@ -86,9 +95,69 @@ fn smoke(window: tauri::WebviewWindow, data: &std::path::Path) {
             "document.querySelector('textarea')?.value === {value}"
         ));
     };
+    let restart = || {
+        let state = window.state::<std::sync::Mutex<Option<DesktopRuntime>>>();
+        {
+            let mut host = state.lock().unwrap();
+            drop(host.take());
+            *host = Some(DesktopRuntime::open(data, data).unwrap());
+        }
+        window
+            .eval("document.body.dataset.beforeRestart = 'yes'; location.reload()")
+            .unwrap();
+    };
     let send = ".send[aria-label=\"发送\"]";
     let stop = ".send[aria-label=\"停止模拟\"]";
     click(".start-actions button:last-child");
+    if local_qwen {
+        click(".toolbar button.mode");
+        click("[data-provider=\"ollama\"]");
+        wait("document.querySelector('.ollama-note')?.textContent.includes('127.0.0.1:11434')");
+        click("dialog [aria-label=\"关闭\"]");
+        wait(
+            "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && !document.querySelector('.user')",
+        );
+        click(".suggestions button");
+        wait("document.querySelector('textarea')?.value === '请只回复「连接成功」。'");
+        let started = Instant::now();
+        click(send);
+        wait("document.querySelector('.progress') || document.querySelector('.outcome')");
+        wait(
+            "!document.querySelector('.progress') && (document.querySelector('.assistant p') || document.querySelector('.outcome'))",
+        );
+        let state = window.state::<std::sync::Mutex<Option<DesktopRuntime>>>();
+        {
+            let host = state.lock().unwrap();
+            let book = &host.as_ref().unwrap().sessions;
+            let view = book
+                .list()
+                .iter()
+                .map(|id| book.snapshot(id).unwrap())
+                .find(|s| s.selection.provider == "ollama")
+                .unwrap();
+            assert_eq!(
+                view.run.as_ref().unwrap().state,
+                "completed",
+                "{:?}",
+                view.run.as_ref().unwrap().reason
+            );
+            assert_eq!(view.messages.len(), 2);
+            assert!(
+                view.messages[1].text.trim() == "连接成功",
+                "Unexpected local answer, {} characters",
+                view.messages[1].text.chars().count()
+            );
+        }
+        println!(
+            "Local completion in {:.2}s",
+            started.elapsed().as_secs_f64()
+        );
+        restart();
+        wait(
+            "!document.body?.dataset.beforeRestart && document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && document.querySelectorAll('.user').length === 1 && document.querySelectorAll('.assistant').length === 1 && document.querySelector('.assistant p')?.textContent.trim() === '连接成功' && !document.querySelector('.progress')",
+        );
+        return;
+    }
     type_text("/retry");
     window.eval(r#"(() => {
         const field = document.querySelector("textarea");
@@ -130,6 +199,7 @@ fn smoke(window: tauri::WebviewWindow, data: &std::path::Path) {
     wait(completed);
     wait("document.querySelector('.user p')?.textContent === '另一个会话'");
     click(".toolbar button.mode");
+    wait("document.querySelector('[data-provider=\"ollama\"]')?.textContent.includes('无需密钥')");
     click("[data-model=\"sdk-fixture\"]");
     wait("document.querySelector('.toolbar button.mode')?.textContent.includes('Pi SDK')");
     click("dialog [aria-label=\"关闭\"]");
@@ -156,16 +226,7 @@ fn smoke(window: tauri::WebviewWindow, data: &std::path::Path) {
     );
     click("dialog [aria-label=\"关闭\"]");
 
-    // Dispose the entire Rust service, including the SQLite connection, then reload the WebView.
-    let state = window.state::<std::sync::Mutex<Option<DesktopRuntime>>>();
-    {
-        let mut host = state.lock().unwrap();
-        drop(host.take());
-        *host = Some(DesktopRuntime::open(data, data).unwrap());
-    }
-    window
-        .eval("document.body.dataset.beforeRestart = 'yes'; location.reload()")
-        .unwrap();
+    restart();
     wait(
         "!document.body?.dataset.beforeRestart && document.querySelectorAll('.session').length === 3 && document.querySelector('textarea')?.value === ''",
     );

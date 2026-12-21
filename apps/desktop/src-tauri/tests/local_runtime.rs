@@ -980,3 +980,98 @@ fn a08_exit_during_a_run_preserves_the_last_turn_without_resubmitting() {
     assert_eq!(host.sessions.active(), None);
     assert_eq!(fs::read(&path).unwrap(), original);
 }
+
+#[test]
+fn local_qwen_uses_no_cloud_grant_or_key_and_restores_without_fetch() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let model = Model::resolve("ollama", "qwen3-8b:latest").unwrap();
+    for (provider, name) in [
+        ("ollama", "qwen3-8b:cloud"),
+        ("ollama", "gpt-5-mini"),
+        ("openai", model.model),
+    ] {
+        assert_eq!(Model::resolve(provider, name), Err(SessionError::Model));
+    }
+    let host = data.open();
+    host.index.remember("w", &project.0, "project").unwrap();
+    let (runtime, calls) = provider_runtime(&data, "ok");
+    let id = host
+        .sessions
+        .open_model("w", project.0.clone(), model)
+        .unwrap()
+        .session_id;
+    let book = &host.sessions;
+    assert!(matches!(
+        book.configure(&runtime, &id, "read", "gpt-5-mini"),
+        Err(SessionError::Model)
+    ));
+    assert_eq!(
+        book.decide(&runtime, "w", "ollama", DISCLOSURE, true),
+        Err(SessionError::BadRequest)
+    );
+    book.start_with(&runtime, &id, "one", "local input", || panic!("key access"))
+        .unwrap();
+    let completed = wait_for_session(book, &id, "completed");
+    assert_eq!(completed.messages[1].text, "local response");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let cloud = online(book, &project, "w");
+    assert!(book.snapshot(&cloud).unwrap().messages.is_empty());
+    assert_eq!(
+        book.start_with(&runtime, &cloud, "two", "cloud input", || panic!()),
+        Err(SessionError::Consent)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    drop(runtime);
+    drop(host);
+    let host = data.open();
+    let (runtime, _) = provider_runtime(&data, "offline");
+    let restored = host.sessions.read(&runtime, &id).unwrap();
+    assert_eq!(restored.selection, model);
+    assert_eq!(restored.messages.len(), 2);
+    assert_eq!(restored.messages[1].text, "local response");
+    host.sessions.start(&runtime, &id, "two", "failed").unwrap();
+    let failed = wait_for_session(&host.sessions, &id, "failed");
+    assert!(failed.run.unwrap().reason.unwrap().contains("本机 Ollama"));
+    assert_eq!(failed.messages.len(), 3);
+    drop(runtime);
+    drop(host);
+    let host = data.open();
+    let (runtime, _) = provider_runtime(&data, "hold");
+    let restored = host.sessions.read(&runtime, &id).unwrap();
+    assert!(
+        restored
+            .run
+            .unwrap()
+            .reason
+            .unwrap()
+            .contains("本机 Ollama")
+    );
+    assert_eq!(restored.messages.len(), 2);
+    let running = host
+        .sessions
+        .start(&runtime, &id, "three", "cancel")
+        .unwrap();
+    wait_for_session(&host.sessions, &id, "running");
+    host.sessions
+        .cancel(&runtime, &id, &running.run_id)
+        .unwrap();
+    wait_for_session(&host.sessions, &id, "cancelled");
+}
+
+#[test]
+fn unavailable_provider_does_not_block_or_rebind_other_local_histories() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let host = data.open();
+    let session = persistent(&host, &project, "one", "fixture-v1");
+    let unknown = "a".repeat(32);
+    host.index
+        .create(&unknown, "one", &"b".repeat(32), "unsupported", "unknown")
+        .unwrap();
+    drop(host);
+    let host = data.open();
+    assert_eq!(host.sessions.list(), [session]);
+    assert_eq!(host.index.sessions().unwrap().len(), 2);
+    assert!(host.sessions.read(&host.harness, &unknown).is_err());
+}

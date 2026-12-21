@@ -215,3 +215,76 @@ test("A08 reject corrupt, replayed or misbound trees without replacing the archi
     assert.equal(readFileSync(file, "utf8"), corrupt);
   }
 });
+
+const localOptions = { ...options, provider: "ollama", model: "qwen3-8b:latest", key: undefined };
+const localUrl = "http://127.0.0.1:11434";
+const localInfo = { details: { family: "qwen3" }, capabilities: ["completion", "thinking", "tools"] };
+
+function localResponse() {
+  const events = ["本地", "回复", ""].map((content, i) => "data: " + JSON.stringify({
+    id: "chatcmpl-sample", object: "chat.completion.chunk", model: localOptions.model,
+    choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: i === 2 ? "stop" : null }],
+  }) + "\n\n");
+  return new Response(events.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+}
+
+test("A06 local Qwen checks the tag first, strips SDK headers and streams only through loopback", async t => {
+  const requests: {url: string; init: RequestInit}[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push({ url, init });
+    return url.endsWith("/api/show") ? Response.json(localInfo) : localResponse();
+  });
+  await assert.rejects(openProvider({ ...localOptions, model: "qwen3-8b:cloud" }), /MODEL_UNAVAILABLE/);
+  await assert.rejects(openProvider({ ...localOptions, key }), /CONFIG_ERROR/);
+  const worker = await openProvider(localOptions);
+  t.after(() => worker.dispose());
+  assert.equal(worker.ready.provider, "ollama");
+  assert.deepEqual(worker.ready.activeTools.sort(), ["workspace_list", "workspace_read"]);
+  assert.equal(requests.length, 0);
+  const messages: string[] = [];
+  const result = await worker.run("local-only-fixture", signal, (kind, data) => messages.push(kind + JSON.stringify(data)));
+  assert.deepEqual(result, { outcome: "completed" });
+  assert.deepEqual(requests.map(r => r.url), [localUrl + "/api/show", localUrl + "/v1/chat/completions"]);
+  for (const { init } of requests) {
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    assert.equal(new Headers(init.headers).has("authorization"), false);
+    assert.doesNotMatch(String(init.body), /synthetic-test-only|UNTRUSTED_CONTENT|xiuer-sdk-/);
+  }
+  assert.deepEqual(JSON.parse(String(requests[0]!.init.body)), { model: localOptions.model });
+  const body = JSON.parse(String(requests[1]!.init.body));
+  assert.equal(body.model, localOptions.model);
+  assert.equal(body.stream, true);
+  assert.ok(JSON.stringify(body.messages).includes("local-only-fixture"));
+  assert.deepEqual(body.tools.map((t: { function: { name: string } }) => t.function.name).sort(), ["workspace_list", "workspace_read"]);
+  assert.equal(messages.filter(m => m.startsWith("text.delta")).length, 2);
+  assert.match(messages.at(-1)!, /^message.final.*本地回复/);
+});
+
+test("A06 local Qwen never forwards text to a missing, remote or mismatched model, and never falls back", async t => {
+  const requests: string[] = [];
+  let response: Response | undefined;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url);
+    if (!response) throw new Error("untrusted");
+    return response;
+  });
+  const cases = [
+    [undefined, "NETWORK"], [new Response(null, { status: 404 }), "MODEL_UNAVAILABLE"],
+    [Response.redirect("https://untrusted.invalid"), "CONFIG_ERROR"],
+    [Response.json({ ...localInfo, remote_host: "https://untrusted.invalid" }), "CONFIG_ERROR"],
+    [Response.json({ ...localInfo, remote_model: "cloud" }), "CONFIG_ERROR"],
+    [Response.json({ ...localInfo, capabilities: ["completion"] }), "MODEL_UNAVAILABLE"],
+    [Response.json({ ...localInfo, details: { family: "other" } }), "MODEL_UNAVAILABLE"],
+  ] as const;
+  for (const [reply, code] of cases) {
+    response = reply;
+    const worker = await openProvider(localOptions);
+    const result = await worker.run("not forwarded", signal, noText);
+    worker.dispose();
+    assert.equal(result.outcome, "failed");
+    assert.equal(result.error?.code, code);
+    assert.deepEqual(requests.splice(0), [localUrl + "/api/show"]);
+  }
+});

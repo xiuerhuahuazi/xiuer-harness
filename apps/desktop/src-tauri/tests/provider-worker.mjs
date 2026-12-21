@@ -8,12 +8,30 @@ assert.equal(process.env.NODE_OPTIONS, undefined);
 assert.equal(process.env.OPENAI_API_KEY, undefined);
 assert.equal(process.env.HTTPS_PROXY, undefined);
 const inspecting = process.env.XIUER_INSPECT === "1";
-assert.equal(process.env.XIUER_PROVIDER_KEY, inspecting ? undefined : expected);
+const qwen = process.argv[4] === "qwen3-8b:latest";
+assert.equal(process.env.XIUER_PROVIDER_KEY, inspecting || qwen ? undefined : expected);
 assert.ok(!process.argv.join(" ").includes(expected));
 let calls = 0;
 globalThis.fetch = async (url, init) => {
   if (inspecting) process.exit(1);
   assert.equal(process.env.XIUER_PROVIDER_KEY, undefined);
+  if (qwen) {
+    assert.equal(new Headers(init.headers).has("authorization"), false);
+    assert.equal(init.redirect, "error");
+    assert.equal(JSON.parse(init.body).model, process.argv[4]);
+    if (url === "http://127.0.0.1:11434/api/show") {
+      if (scenario === "offline") throw new Error("untrusted");
+      return Response.json({ details: { family: "qwen3" }, capabilities: ["completion", "tools"] });
+    }
+    assert.equal(url, "http://127.0.0.1:11434/v1/chat/completions");
+    if (scenario === "hold") return new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+    });
+    const event = { id: "fixture", model: process.argv[4], object: "chat.completion.chunk",
+      choices: [{ index: 0, delta: { role: "assistant", content: "local response" }, finish_reason: "stop" }] };
+    return new Response("data: " + JSON.stringify(event) + "\n\ndata: [DONE]\n\n",
+      { headers: { "content-type": "text/event-stream" } });
+  }
   assert.equal(new Headers(init.headers).get("authorization"), "Bearer " + expected);
   assert.equal(String(url), "https://api.openai.com/v1/responses");
   assert.ok(!init.body.includes(expected));
