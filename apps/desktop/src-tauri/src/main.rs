@@ -9,7 +9,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to start xiuer-harness");
     // Acquire the data-directory lock before the event loop creates the first window.
-    let runtime = match DesktopRuntime::open(
+    let runtime = match DesktopRuntime::open_system(
         &app.path()
             .app_local_data_dir()
             .expect("missing local data directory"),

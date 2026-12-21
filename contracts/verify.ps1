@@ -139,7 +139,7 @@ function Test-ExampleSequence([array]$Frames, [bool]$ExpectedDrop) {
     Assert-Contract ($phase -in @('closed','fatal')) 'incomplete trace'
     return "$outcome/$callResult"
 }
-$expected=@('completed/VERIFIED','cancelled/CANCELLED','completed/CONFLICT','completed/DENIED','interrupted/pending','completed/','fatal/','failed/')
+$expected=@('completed/VERIFIED','cancelled/CANCELLED','completed/CONFLICT','completed/DENIED','interrupted/pending','completed/','fatal/','failed/','completed/')
 $traces=@(Get-ChildItem -LiteralPath $examples -Filter '0*.jsonl' -File | Sort-Object Name)
 Assert-Contract ($traces.Count -eq $expected.Count) 'fixture inventory'
 $seen=@{}
@@ -165,8 +165,8 @@ foreach ($line in (Get-Content -LiteralPath (Join-Path $examples 'invalid-frames
     Assert-Contract (-not (Test-Json -Json $line -Schema $schema -ErrorAction SilentlyContinue)) 'bad frame accepted'
     $invalid++
 }
-Assert-Contract ($valid -eq 85 -and $invalid -eq 12) 'fixture count'
-$mutations=@('sequence gap or duplicate','cross-session frame','tool set mismatch','unknown read token','late grant','unmatched tool result')
+Assert-Contract ($valid -eq 94 -and $invalid -eq 13) 'fixture count'
+$mutations=@('sequence gap or duplicate','cross-session frame','tool set mismatch','unknown read token','late grant','unmatched tool result','runtime mismatch')
 foreach ($check in $mutations) {
     $f=@(Get-Content -LiteralPath $traces[0].FullName -Encoding utf8 | ForEach-Object {ConvertFrom-Json -InputObject $_ -AsHashtable})
     switch ($check) {
@@ -183,6 +183,7 @@ foreach ($check in $mutations) {
             $f=@($f[0..6]) + @($cancel) + @($f[7..13])
         }
         'unmatched tool result' { $f[7].body.toolCallId='t1' }
+        'runtime mismatch' { $f[1].body.model='sdk-fixture' }
     }
     $reason=''
     try { $null=Test-ExampleSequence $f $false } catch { $reason=$_.Exception.Message }

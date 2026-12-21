@@ -40,7 +40,7 @@ try {
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo test --locked --workspace
-    # The T03 demo uses the development toolchain. Release builds only trust installed resources.
+    # The demo uses the development toolchain. Release builds only trust installed resources.
     cargo build --locked -p xiuer-desktop
     cargo build --locked --workspace --release
 
@@ -61,7 +61,8 @@ try {
         }
     }
 
-    foreach ($file in 'apps/desktop/ui/dist/index.html', 'packages/pi-worker/dist/index.js', $binary) {
+    foreach ($file in @('apps/desktop/ui/dist/index.html', 'packages/pi-worker/dist/index.js',
+        'packages/pi-worker/dist/mock.js', 'packages/pi-worker/dist/sdk.js', $binary)) {
         if ((Get-Item -LiteralPath $file).Length -eq 0) { throw "Empty build output $file" }
         Write-Output "Built $file"
     }

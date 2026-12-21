@@ -1,11 +1,14 @@
 use crate::{
     protocol::{Bridge, Effect, id},
+    provider::{Launch, MOCK, Model},
     transport::{Incoming, Pipe},
 };
 use crossbeam_channel::{Receiver, Sender, after, at, bounded, never, select_biased};
 use std::{
     collections::HashSet,
+    hash::{BuildHasher, RandomState},
     io,
+    path::PathBuf,
     process::Command,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -57,7 +60,8 @@ pub struct Run {
 }
 
 enum Control {
-    Start(Option<String>, String, Sender<Result<Run, Fault>>),
+    Start(Option<String>, String, Launch, Sender<Result<Run, Fault>>),
+    Invalidate(Vec<String>, Sender<()>),
     Cancel(String, Sender<bool>),
     Shutdown,
 }
@@ -70,11 +74,18 @@ pub struct Runtime {
 impl Runtime {
     /// The desktop supplies its fixed executable and adapter, never a WebView command.
     pub fn new(launch: impl Fn() -> io::Result<Command> + Send + 'static) -> Result<Self, Fault> {
+        Self::with_adapter(PathBuf::new(), move |_| launch())
+    }
+
+    pub fn with_adapter(
+        home: PathBuf,
+        launch: impl Fn(Model) -> io::Result<Command> + Send + 'static,
+    ) -> Result<Self, Fault> {
         let (controls, requests) = bounded(8);
         let session = id()?;
         let supervisor = thread::Builder::new()
             .name("harness".into())
-            .spawn(move || Driver::new(session).serve(requests, launch))
+            .spawn(move || Driver::new(session, home).serve(requests, launch))
             .map_err(|_| Fault::Unavailable)?;
         Ok(Self {
             controls,
@@ -83,16 +94,37 @@ impl Runtime {
     }
 
     pub fn start(&self, text: &str) -> Result<Run, Fault> {
-        self.start_for(None, text)
+        self.start_for(
+            None,
+            text,
+            Launch {
+                model: MOCK,
+                cwd: PathBuf::new(),
+                key: None,
+            },
+        )
     }
 
-    pub(crate) fn start_for(&self, session: Option<String>, text: &str) -> Result<Run, Fault> {
+    pub(crate) fn invalidate(&self, sessions: Vec<String>) -> Result<(), Fault> {
+        let (tx, rx) = bounded(1);
+        self.controls
+            .send(Control::Invalidate(sessions, tx))
+            .map_err(|_| Fault::Unavailable)?;
+        rx.recv().map_err(|_| Fault::Unavailable)
+    }
+
+    pub(crate) fn start_for(
+        &self,
+        session: Option<String>,
+        text: &str,
+        config: Launch,
+    ) -> Result<Run, Fault> {
         if text.len() > 32 * 1024 || text.trim().is_empty() {
             return Err(Fault::BadRequest);
         }
         let (tx, rx) = bounded(1);
         self.controls
-            .send(Control::Start(session, text.to_owned(), tx))
+            .send(Control::Start(session, text.to_owned(), config, tx))
             .map_err(|_| Fault::Unavailable)?;
         rx.recv().map_err(|_| Fault::Unavailable)?
     }
@@ -126,9 +158,13 @@ struct Job {
 struct Worker {
     pipe: Pipe,
     bridge: Bridge,
+    model: Model,
+    credential_tag: Option<u64>,
 }
 
 struct Driver {
+    home: PathBuf,
+    key_tags: RandomState,
     session: String,
     worker: Option<Worker>,
     retired: HashSet<String>,
@@ -137,8 +173,10 @@ struct Driver {
 }
 
 impl Driver {
-    fn new(session: String) -> Self {
+    fn new(session: String, home: PathBuf) -> Self {
         Self {
+            home,
+            key_tags: RandomState::new(),
             session,
             worker: None,
             retired: HashSet::new(),
@@ -147,7 +185,7 @@ impl Driver {
         }
     }
 
-    fn serve(mut self, controls: Receiver<Control>, launch: impl Fn() -> io::Result<Command>) {
+    fn serve(mut self, controls: Receiver<Control>, launch: impl Fn(Model) -> io::Result<Command>) {
         let offline = never();
         let mut stalled_since = None;
         loop {
@@ -178,8 +216,16 @@ impl Driver {
             select_biased! {
                 recv(wake) -> _ => continue,
                 recv(controls) -> command => match command {
-                    Ok(Control::Start(session, text, reply)) => {
-                        let _ = reply.send(self.start(session, text, &launch));
+                    Ok(Control::Start(session, text, config, reply)) => {
+                        let _ = reply.send(self.start(session, text, config, &launch));
+                    }
+                    Ok(Control::Invalidate(sessions, reply)) => {
+                        if sessions.contains(&self.session) {
+                            // Revoke immediately, even while handshaking or waiting for a provider.
+                            self.retire();
+                            self.finish(Outcome::Cancelled);
+                        }
+                        let _ = reply.send(());
                     }
                     Ok(Control::Cancel(run, reply)) => {
                         let matches = self.job.as_ref().is_some_and(|job| job.id == run);
@@ -202,7 +248,8 @@ impl Driver {
         &mut self,
         session: Option<String>,
         text: String,
-        launch: impl Fn() -> io::Result<Command>,
+        config: Launch,
+        launch: impl Fn(Model) -> io::Result<Command>,
     ) -> Result<Run, Fault> {
         if self.job.is_some() {
             return Err(Fault::Busy);
@@ -215,15 +262,30 @@ impl Driver {
             self.retire();
             self.session = session;
         }
+        let model = config.model;
+        // Catch out-of-app key replacement too. The supervisor never retains the key itself.
+        let credential_tag = config.key.as_ref().map(|key| self.key_tags.hash_one(key));
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.model != model || w.credential_tag != credential_tag)
+        {
+            self.retire();
+        }
         let run_id = id()?;
         if self.worker.is_none() {
-            let mut bridge = Bridge::new(&self.session)?;
-            let pipe = launch()
-                .and_then(Pipe::spawn)
+            let mut bridge = Bridge::new(&self.session, model)?;
+            let pipe = launch(model)
+                .and_then(|command| Pipe::spawn(command, config, &self.home))
                 .map_err(|_| Fault::Unavailable)?;
             pipe.send(bridge.open())?;
             self.deadline = Some(Instant::now() + HANDSHAKE);
-            self.worker = Some(Worker { pipe, bridge });
+            self.worker = Some(Worker {
+                pipe,
+                bridge,
+                model,
+                credential_tag,
+            });
         }
         let epoch = self.worker.as_ref().unwrap().bridge.epoch.clone();
         let (tx, events) = bounded(QUEUE);
@@ -287,7 +349,12 @@ impl Driver {
             Effect::Ready => self.submit()?,
             Effect::Progress(event) => self.progress(event)?,
             Effect::Reply(frame) => w.pipe.send(frame)?,
-            Effect::Done(outcome) => self.finish(outcome),
+            Effect::Done(outcome) => {
+                if w.model != MOCK && matches!(outcome, Outcome::Failed(_) | Outcome::Cancelled) {
+                    self.retire();
+                }
+                self.finish(outcome);
+            }
             Effect::Closed => return Err(Fault::Protocol),
         }
         Ok(())

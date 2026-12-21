@@ -4230,6 +4230,7 @@ dependencies = [
 name = "xiuer-desktop"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "getrandom 0.4.4",
  "rfd",
  "serde",

@@ -1,8 +1,13 @@
 //! In-process session projections. The UI can reconnect without starting a second run.
-use crate::{Event, Fault, Outcome, Runtime, protocol::id};
+use crate::{
+    Event, Fault, Outcome, Runtime,
+    protocol::id,
+    provider::{self, Launch, MOCK, Model},
+};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     sync::{Arc, Mutex},
     thread,
 };
@@ -14,6 +19,10 @@ type Sink = Box<dyn Fn(Change) -> bool + Send>;
 pub enum Error {
     BadRequest,
     Busy,
+    Consent,
+    Credentials,
+    Model,
+    Storage,
     Resync,
     Unavailable,
 }
@@ -48,6 +57,8 @@ pub struct Message {
 pub struct Snapshot {
     pub session_id: String,
     pub workspace_id: String,
+    #[serde(flatten)]
+    pub selection: Model,
     pub title: String,
     pub revision: u64,
     pub run: Option<RunState>,
@@ -83,6 +94,7 @@ pub enum Update {
 
 struct Session {
     snapshot: Snapshot,
+    cwd: PathBuf,
     // Map an accepted client request to its original user message and last known state.
     requests: HashMap<String, (usize, RunState)>,
     history: VecDeque<Change>,
@@ -175,15 +187,16 @@ impl Session {
                 run.attempt = None;
                 (run.state, run.reason) = match outcome {
                     Outcome::Completed | Outcome::Handled => ("completed", None),
-                    Outcome::Cancelled => ("cancelled", Some("已停止模拟。")),
-                    Outcome::Failed(_) => ("failed", Some("模拟运行失败，可以重新发送。")),
+                    Outcome::Cancelled => ("cancelled", Some("任务已停止。")),
+                    Outcome::Failed(code) => ("failed", Some(provider::failure_message(&code))),
                     Outcome::Interrupted(fault) => (
                         "interrupted",
                         Some(match fault {
-                            Fault::Timeout => "模拟进程响应超时，任务已中断。",
-                            Fault::WorkerLost => "模拟进程已断开，任务已中断。",
+                            Fault::Timeout => "适配器响应超时，任务已中断。",
+                            Fault::WorkerLost => "适配器已断开，任务已中断。",
+                            Fault::ToolsetMismatch => provider::failure_message("TOOLSET_MISMATCH"),
                             Fault::SlowConsumer => "接收进度超时，任务已中断。",
-                            _ => "模拟进程返回了异常消息，任务已中断。",
+                            _ => "适配器返回了异常消息，任务已中断。",
                         }),
                     ),
                 };
@@ -196,6 +209,9 @@ impl Session {
 #[derive(Default)]
 struct Store {
     sessions: Vec<Session>,
+    // One online provider and one disclosure version in this process.
+    openai_consent: HashSet<String>,
+    changing_credentials: bool,
 }
 
 impl Store {
@@ -210,11 +226,36 @@ impl Store {
 #[derive(Default)]
 pub struct Sessions(Arc<Mutex<Store>>);
 
+pub struct CredentialChange(Arc<Mutex<Store>>);
+
+impl CredentialChange {
+    pub fn changed(&self) {
+        self.0.lock().unwrap().openai_consent.clear();
+    }
+}
+
+impl Drop for CredentialChange {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().changing_credentials = false;
+    }
+}
+
 impl Sessions {
     pub fn open(&self, workspace_id: &str) -> Result<Snapshot, Error> {
+        self.open_model(workspace_id, PathBuf::new(), MOCK)
+    }
+
+    pub fn open_model(
+        &self,
+        workspace_id: &str,
+        cwd: PathBuf,
+        model: Model,
+    ) -> Result<Snapshot, Error> {
+        let selection = Model::resolve(model.provider, model.model)?;
         let snapshot = Snapshot {
             session_id: id().map_err(|_| Error::Unavailable)?,
             workspace_id: workspace_id.to_owned(),
+            selection,
             title: "新会话".into(),
             revision: 0,
             run: None,
@@ -224,12 +265,105 @@ impl Sessions {
             0,
             Session {
                 snapshot: snapshot.clone(),
+                cwd,
                 requests: HashMap::new(),
                 history: VecDeque::new(),
                 listener: None,
             },
         );
         Ok(snapshot)
+    }
+
+    pub fn configure(
+        &self,
+        runtime: &Runtime,
+        session: &str,
+        mode: &str,
+        model: &str,
+    ) -> Result<Snapshot, Error> {
+        let mut store = self.0.lock().unwrap();
+        if mode != "read" {
+            return Err(Error::BadRequest);
+        }
+        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+            return Err(Error::Busy);
+        }
+        let s = store.session(session)?;
+        let selection = Model::resolve(s.snapshot.selection.provider, model)?;
+        if selection != s.snapshot.selection {
+            runtime
+                .invalidate(vec![session.to_owned()])
+                .map_err(|_| Error::Unavailable)?;
+            s.snapshot.selection = selection;
+            s.snapshot.revision += 1;
+            s.history.clear();
+            s.listener = None;
+        }
+        Ok(s.snapshot.clone())
+    }
+
+    pub fn grants(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .openai_consent
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub fn decide(
+        &self,
+        runtime: &Runtime,
+        workspace: &str,
+        provider: &str,
+        disclosure: &str,
+        allow: bool,
+    ) -> Result<(), Error> {
+        if provider != "openai" || disclosure != provider::DISCLOSURE {
+            return Err(Error::BadRequest);
+        }
+        let mut store = self.0.lock().unwrap();
+        let affected: Vec<_> = store
+            .sessions
+            .iter()
+            .filter(|s| s.snapshot.workspace_id == workspace && s.snapshot.selection.online())
+            .map(|s| s.snapshot.session_id.clone())
+            .collect();
+        if affected.is_empty() {
+            return Err(Error::BadRequest);
+        }
+        if allow {
+            if store.changing_credentials {
+                return Err(Error::Busy);
+            }
+            store.openai_consent.insert(workspace.to_owned());
+        } else {
+            store.openai_consent.remove(workspace);
+            runtime
+                .invalidate(affected)
+                .map_err(|_| Error::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    // The native dialog must not hold the session mutex. Exclude starts until its guard drops.
+    pub fn begin_credential_change(&self, runtime: &Runtime) -> Result<CredentialChange, Error> {
+        let mut store = self.0.lock().unwrap();
+        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+            return Err(Error::Busy);
+        }
+        let affected = store
+            .sessions
+            .iter()
+            .filter(|s| s.snapshot.selection.online())
+            .map(|s| s.snapshot.session_id.clone())
+            .collect();
+        runtime
+            .invalidate(affected)
+            .map_err(|_| Error::Unavailable)?;
+        store.changing_credentials = true;
+        Ok(CredentialChange(self.0.clone()))
     }
 
     pub fn list(&self) -> Vec<String> {
@@ -285,6 +419,17 @@ impl Sessions {
         request: &str,
         text: &str,
     ) -> Result<RunState, Error> {
+        self.start_with(runtime, session, request, text, || Err(Error::Credentials))
+    }
+
+    pub fn start_with(
+        &self,
+        runtime: &Runtime,
+        session: &str,
+        request: &str,
+        text: &str,
+        credential: impl FnOnce() -> Result<String, Error>,
+    ) -> Result<RunState, Error> {
         if request.trim().is_empty()
             || request.len() > 128
             || text.trim().is_empty()
@@ -307,12 +452,32 @@ impl Sessions {
                 .unwrap_or(accepted)
                 .clone());
         }
-        if store.sessions.iter().any(Session::active) {
+        if store.changing_credentials || store.sessions.iter().any(Session::active) {
             return Err(Error::Busy);
         }
         let s = store.session(session)?;
+        let model = s.snapshot.selection;
+        let cwd = s.cwd.clone();
+        let workspace = s.snapshot.workspace_id.clone();
+        let key = if model.online() {
+            if !store.openai_consent.contains(&workspace) {
+                return Err(Error::Consent);
+            }
+            match credential() {
+                Ok(key) if !key.is_empty() => Some(key),
+                other => {
+                    runtime
+                        .invalidate(vec![session.to_owned()])
+                        .map_err(|_| Error::Unavailable)?;
+                    return Err(other.err().unwrap_or(Error::Credentials));
+                }
+            }
+        } else {
+            None
+        };
+        let s = store.session(session)?;
         let run = runtime
-            .start_for(Some(session.to_owned()), text)
+            .start_for(Some(session.to_owned()), text, Launch { model, cwd, key })
             .map_err(|e| match e {
                 Fault::Busy => Error::Busy,
                 Fault::BadRequest => Error::BadRequest,

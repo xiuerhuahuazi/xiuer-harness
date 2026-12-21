@@ -19,13 +19,34 @@ pub struct Pipe {
 }
 
 impl Pipe {
-    pub fn spawn(mut command: Command) -> io::Result<Self> {
+    pub fn spawn(
+        mut command: Command,
+        config: crate::provider::Launch,
+        home: &std::path::Path,
+    ) -> io::Result<Self> {
         if !std::path::Path::new(command.get_program()).is_absolute()
             || !command.get_current_dir().is_some_and(|p| p.is_absolute())
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         command.env_clear();
+        if config.model != crate::provider::MOCK {
+            if !config.cwd.is_absolute() || !home.is_absolute() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            command
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .env("PI_CODING_AGENT_DIR", home.join("agent"))
+                .env("PI_OFFLINE", "1")
+                .env("XIUER_WORKSPACE", config.cwd);
+            if config.model.online() {
+                command.env(
+                    "XIUER_PROVIDER_KEY",
+                    config.key.ok_or(io::ErrorKind::PermissionDenied)?,
+                );
+            }
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

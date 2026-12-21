@@ -1,14 +1,15 @@
 import { useEffect, useRef } from "react";
 import { Icon } from "./Icon";
-import { draftError, isSubmitKey, runLabel, type Workbench } from "./workbench";
+import { draftError, isSubmitKey, modelLabel, runLabel, type Workbench } from "./workbench";
 
 type ConversationProps = Pick<Workbench, "session" | "suggestions" | "playing" | "edit" | "submit" | "stop" | "local"> & {
   resume: () => void;
   details: () => void;
+  settings: () => void;
 };
 
 export function Conversation({
-  session, suggestions, playing, edit, submit, stop, resume, details, local,
+  session, suggestions, playing, edit, submit, stop, resume, details, local, settings,
 }: ConversationProps) {
   const { messages, draft } = session;
   const field = useRef<HTMLTextAreaElement>(null);
@@ -17,7 +18,9 @@ export function Conversation({
   const empty = messages.length === 0;
   const error = draftError(draft);
   const active = playing === session.id;
-  const locked = !!(playing || local?.sending || local?.loading);
+  const online = session.selection?.provider === "openai";
+  const locked = !!(playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
+  const stopTitle = online ? "停止任务" : "停止模拟";
   const composing = useRef(false);
 
   useEffect(() => {
@@ -51,15 +54,16 @@ export function Conversation({
                 {message.role === "assistant" && (
                   <div className="speaker">
                     <img src="/mark.svg" alt="" width="23" height="23" />Xiuer
-                    <span>{message.stopped ? "模拟已停止" : "模拟回复"}</span>
+                    <span>{online ? "OpenAI" : message.stopped ? "模拟已停止" : "模拟回复"}</span>
                   </div>
                 )}
                 {message.text && <p>{message.text}</p>}
               </article>
             ))}
-            {active && <p className="progress" role="status">{local ? runLabel(session.run) : "正在模拟回复…"}</p>}
+            {active && <p className="progress" role="status">{local ? runLabel(session.run, online) : "正在模拟回复…"}</p>}
             {!active && session.run?.reason && <div className="outcome" role="status">
               {session.run.reason}
+              {online && <button onClick={settings}>打开设置</button>}
               {["failed", "interrupted"].includes(session.run.state) && !draft && (
                 <button onClick={() => {
                   edit(messages.findLast(item => item.role === "user")?.text ?? "");
@@ -72,8 +76,11 @@ export function Conversation({
       )}
       <div className="column input-area">
         {playing && !active && (
-          <button className="resume" onClick={resume}>返回正在模拟的会话<Icon name="right" size={14} /></button>
+          <button className="resume" onClick={resume}>返回运行中会话<Icon name="right" size={14} /></button>
         )}
+        {online && !local?.allowed && <button className="resume" onClick={settings}>
+          <Icon name="shield" size={16} />设置密钥与发送授权<Icon name="right" size={14} />
+        </button>}
         <div className="composer">
           <textarea ref={field} aria-label="任务内容"
             placeholder={empty ? "描述你的任务，或试试下面的建议…" : "继续输入任务…"}
@@ -88,25 +95,25 @@ export function Conversation({
               }
             }} />
           <div className="toolbar">
-            <button className="mode" onClick={details} title="查看会话详情">
-              <Icon name="layers" size={17} />离线模拟
+            <button className="mode" onClick={local ? settings : details} title={local ? "模型与授权" : "查看会话详情"}>
+              <Icon name="layers" size={17} />{modelLabel(session.selection)}{local && <Icon name="down" size={13} />}
             </button>
             <span className="mode"><Icon name="shield" size={16} />只读</span>
             {active ? (
               <button className="send" onClick={stop} disabled={session.run?.stopRequested}
-                title="停止模拟" aria-label="停止模拟">
+                title={stopTitle} aria-label={stopTitle}>
                 <Icon name="stop" size={19} />
               </button>
             ) : (
               <button className="send" disabled={!!error || locked} onClick={send}
-                title={playing ? "其他会话正在模拟" : error || "发送"} aria-label="发送">
+                title={playing ? "其他会话正在运行" : error || "发送"} aria-label="发送">
                 <Icon name="up" size={21} />
               </button>
             )}
           </div>
         </div>
         {draft && error && <p className="error" role="alert">{error}</p>}
-        {empty && (
+        {empty && (!online || !draft) && (
           <div className="suggestions" aria-label="建议任务">
             {suggestions.map(item => (
               <button key={item.label} onClick={() => {

@@ -1,4 +1,5 @@
-//! The read-only, new-session subset of bridge v1 used by the offline adapter.
+//! Read-only bridge v1. Verify the exact model and tool set before submitting any text.
+use crate::provider::Model;
 use crate::{AccessMode, Event, Fault, Outcome, wire};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +30,7 @@ pub enum Effect {
 
 pub struct Bridge {
     pub epoch: String,
+    model: Model,
     session: String,
     phase: Phase,
     run: Option<String>,
@@ -42,8 +44,9 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn new(session: &str) -> Result<Self, Fault> {
+    pub fn new(session: &str, model: Model) -> Result<Self, Fault> {
         Ok(Self {
+            model,
             epoch: id()?,
             session: session.to_owned(),
             phase: Phase::Opening,
@@ -71,7 +74,7 @@ impl Bridge {
     pub fn open(&mut self) -> Value {
         self.frame(
             "session.open",
-            json!({"intent":"new","mode":"read","provider":"mock","model":"fixture-v1"}),
+            json!({"intent":"new","mode":"read","provider":self.model.provider,"model":self.model.model}),
         )
     }
 
@@ -115,6 +118,11 @@ impl Bridge {
         let kind = f["kind"].as_str().unwrap();
         let b = &f["body"];
         if kind == "worker.error" {
+            if self.phase == Phase::Opening && self.model != crate::provider::MOCK {
+                return Ok(Effect::Done(Outcome::Failed(
+                    b["code"].as_str().unwrap().into(),
+                )));
+            }
             return Err(Fault::WorkerLost);
         }
         if f["runId"].as_str() != self.run.as_deref() {
@@ -122,8 +130,8 @@ impl Bridge {
         }
         match (&self.phase, kind) {
             (Phase::Opening, "session.ready") => {
-                if b["provider"] != "mock"
-                    || b["model"] != "fixture-v1"
+                if b["provider"] != self.model.provider
+                    || b["model"] != self.model.model
                     || b["sdkVersion"] != "1.10.0"
                     || b["historyTruncated"] != false
                 {
@@ -244,7 +252,7 @@ mod tests {
 
     #[test]
     fn retired_epoch_cannot_advance_a_replacement_or_authorize_a_run() {
-        let mut bridge = Bridge::new("s").unwrap();
+        let mut bridge = Bridge::new("s", crate::provider::MOCK).unwrap();
         let retired = HashSet::from([String::from("retired")]);
         let old = serde_json::to_vec(&ready("retired")).unwrap();
         assert!(matches!(bridge.accept(old, &retired), Ok(Effect::Ignore)));
@@ -265,7 +273,7 @@ mod tests {
 
     #[test]
     fn unknown_epoch_and_early_success_do_not_complete_a_run() {
-        let mut bridge = Bridge::new("s").unwrap();
+        let mut bridge = Bridge::new("s", crate::provider::MOCK).unwrap();
         let retired = HashSet::new();
         let foreign = serde_json::to_vec(&ready("foreign")).unwrap();
         assert!(matches!(

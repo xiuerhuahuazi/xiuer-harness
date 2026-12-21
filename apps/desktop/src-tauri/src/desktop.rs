@@ -14,9 +14,17 @@ use tauri::{
     AppHandle, Manager, RunEvent, WebviewWindow, WindowEvent, Wry, async_runtime,
     ipc::JavaScriptChannelId,
 };
+use xiuer_harness::provider::{self, Model};
 use xiuer_harness::sessions::{Change, Error, Snapshot};
 
 type Host = Mutex<Option<DesktopRuntime>>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    Set,
+    Remove,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +44,23 @@ enum Request {
     Pick {},
     #[serde(rename = "workspace.temporary")]
     Temporary {},
+    #[serde(rename = "provider.list")]
+    Providers {},
+    #[serde(rename = "provider.configure")]
+    Credentials { provider: String, action: Action },
+    #[serde(rename = "consent.decide")]
+    Consent {
+        workspace_id: String,
+        provider: String,
+        disclosure_version: String,
+        allow: bool,
+    },
+    #[serde(rename = "session.configure")]
+    Configure {
+        session_id: String,
+        mode: String,
+        model: String,
+    },
     #[serde(rename = "session.open")]
     Open {
         workspace_id: String,
@@ -74,11 +99,29 @@ fn response(result: Result<Value, Error>) -> Value {
         Err(Error::BadRequest) => {
             failure("BAD_REQUEST", "请求内容或会话无效，请检查后再试。", false)
         }
-        Err(Error::Busy) => failure("BUSY", "已有任务在运行，请结束后再发送。", true),
+        Err(Error::Busy) => failure("BUSY", "请等待当前任务或凭据操作结束。", true),
+        Err(Error::Consent) => failure(
+            "CONSENT_REQUIRED",
+            "请先在设置中允许向 OpenAI 发送本项目的对话。",
+            false,
+        ),
+        Err(Error::Credentials) => {
+            failure("AUTH_REQUIRED", "请在设置中添加 OpenAI API 密钥。", false)
+        }
+        Err(Error::Storage) => failure(
+            "CONFIG_ERROR",
+            "无法使用本机凭据库，请检查系统权限和密钥格式。",
+            true,
+        ),
+        Err(Error::Model) => failure(
+            "MODEL_UNAVAILABLE",
+            "此模型不可用，请在设置中重新选择。",
+            false,
+        ),
         Err(Error::Resync) => failure("RESYNC_REQUIRED", "正在重新同步会话。", true),
         Err(Error::Unavailable) => failure(
             "UNAVAILABLE",
-            "本机模拟进程不可用，请检查开发运行环境。",
+            "本机适配器不可用，请检查开发运行环境。",
             true,
         ),
     }
@@ -137,16 +180,52 @@ impl DesktopRuntime {
                 "sessionIds": sessions.list(),
                 "activeSessionId": sessions.active(),
                 "available": self.available,
+                "grants": sessions.grants(),
+                "defaultModel": provider::catalog()[0],
             })),
+            Request::Providers {} => Ok(json!({
+                "models": provider::catalog(),
+                "defaultModel": provider::catalog()[0],
+                "configured": self.vault.configured().ok(),
+                "disclosureVersion": provider::DISCLOSURE,
+                "grants": sessions.grants(),
+            })),
+            Request::Consent {
+                workspace_id,
+                provider,
+                disclosure_version,
+                allow,
+            } => {
+                sessions.decide(
+                    &self.harness,
+                    &workspace_id,
+                    &provider,
+                    &disclosure_version,
+                    allow,
+                )?;
+                Ok(json!({"grants": sessions.grants()}))
+            }
+            Request::Configure {
+                session_id,
+                mode,
+                model,
+            } => Ok(snapshot(sessions.configure(
+                &self.harness,
+                &session_id,
+                &mode,
+                &model,
+            )?)),
             Request::Open {
                 workspace_id,
                 session_id,
                 provider,
                 model,
             } => {
-                if !self.projects.iter().any(|p| p.workspace_id == workspace_id) {
-                    return Err(Error::BadRequest);
-                }
+                let project = self
+                    .projects
+                    .iter()
+                    .find(|p| p.workspace_id == workspace_id)
+                    .ok_or(Error::BadRequest)?;
                 let view = match session_id {
                     Some(id) => {
                         let view = sessions.snapshot(&id)?;
@@ -158,12 +237,17 @@ impl DesktopRuntime {
                         }
                         view
                     }
-                    None if provider.as_deref() == Some("mock")
-                        && model.as_deref() == Some("fixture-v1") =>
-                    {
-                        sessions.open(&workspace_id)?
+                    None => {
+                        let selection = Model::resolve(
+                            &provider.ok_or(Error::BadRequest)?,
+                            &model.ok_or(Error::BadRequest)?,
+                        )?;
+                        sessions.open_model(
+                            &workspace_id,
+                            project.display_path.clone().into(),
+                            selection,
+                        )?
                     }
-                    None => return Err(Error::BadRequest),
                 };
                 Ok(snapshot(view))
             }
@@ -200,20 +284,52 @@ impl DesktopRuntime {
                 session_id,
                 client_request_id,
                 text,
-            } => Ok(json!(sessions.start(
+            } => Ok(json!(sessions.start_with(
                 &self.harness,
                 &session_id,
                 &client_request_id,
-                &text
+                &text,
+                || self.vault.key()
             )?)),
             Request::Cancel { session_id, run_id } => Ok(json!(sessions.cancel(
                 &self.harness,
                 &session_id,
                 &run_id
             )?)),
-            Request::Pick {} | Request::Temporary {} => Err(Error::BadRequest),
+            Request::Pick {} | Request::Temporary {} | Request::Credentials { .. } => {
+                Err(Error::BadRequest)
+            }
         }
     }
+}
+
+async fn configure_key(window: WebviewWindow, action: Action) -> Result<Value, Error> {
+    let (vault, change) = {
+        let state = window.state::<Host>();
+        let guard = state.lock().unwrap();
+        let host = guard.as_ref().ok_or(Error::Unavailable)?;
+        (
+            host.vault,
+            host.sessions.begin_credential_change(&host.harness)?,
+        )
+    };
+    let (send, mut receive) = async_runtime::channel(1);
+    let owner = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = vault.prompt(&owner, matches!(action, Action::Remove));
+            if matches!(result, Ok(Some(_))) {
+                change.changed();
+            }
+            drop(change);
+            let _ = send.try_send(result);
+        })
+        .map_err(|_| Error::Unavailable)?;
+    let configured = match receive.recv().await.ok_or(Error::Unavailable)?? {
+        Some(value) => value,
+        None => vault.configured()?,
+    };
+    Ok(json!({"configured": configured}))
 }
 
 fn snapshot(view: Snapshot) -> Value {
@@ -241,6 +357,12 @@ async fn workbench(window: WebviewWindow, request: Value) -> Value {
     let Ok(request) = serde_json::from_value::<Request>(request) else {
         return response(Err(Error::BadRequest));
     };
+    if let Request::Credentials { provider, action } = request {
+        if provider != "openai" {
+            return response(Err(Error::BadRequest));
+        }
+        return response(configure_key(window, action).await);
+    }
     let chosen = match request {
         Request::Pick {} => {
             let Some(folder) = AsyncFileDialog::new()
@@ -318,7 +440,9 @@ fn confirm_exit(app: &AppHandle, state: &Host) -> bool {
         let answer = AsyncMessageDialog::new()
             .set_parent(&window)
             .set_title("任务正在运行")
-            .set_description("退出会停止本次模拟，并清空本机演示会话和草稿。")
+            .set_description(
+                "退出会停止任务，并清空本机会话、草稿和发送授权。系统保存的密钥会保留。",
+            )
             .set_buttons(MessageButtons::OkCancelCustom(
                 "继续等待".into(),
                 stop.into(),
@@ -345,6 +469,10 @@ mod tests {
             json!({"command":"run.start","sessionId":"a","clientRequestId":"b","text":"c","window":"main"}),
             json!({"command":"run.cancel","sessionId":"a","runId":"b","force":true}),
             json!({"command":"session.configure","mode":"confirm"}),
+            json!({"command":"provider.configure","provider":"openai","action":"set","key":"fixture"}),
+            json!({"command":"provider.configure","provider":"openai","action":"read"}),
+            json!({"command":"consent.decide","workspaceId":"a","provider":"openai","allow":true}),
+            json!({"command":"run.start","sessionId":"a","clientRequestId":"b","text":"c","model":"x"}),
         ] {
             assert!(serde_json::from_value::<Request>(request).is_err());
         }

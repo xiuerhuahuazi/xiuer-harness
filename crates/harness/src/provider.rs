@@ -1,0 +1,72 @@
+//! The app selects a fixed provider/model pair. A WebView cannot supply endpoints or credentials.
+use crate::sessions::Error;
+use serde::Serialize;
+use std::path::PathBuf;
+
+pub const DISCLOSURE: &str = "openai-v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Model {
+    pub provider: &'static str,
+    pub model: &'static str,
+}
+
+pub const MOCK: Model = Model {
+    provider: "mock",
+    model: "fixture-v1",
+};
+const TEST: Model = Model {
+    provider: "mock",
+    model: "sdk-fixture",
+};
+const OPENAI: &[Model] = &[
+    Model {
+        provider: "openai",
+        model: "gpt-5-mini",
+    },
+    Model {
+        provider: "openai",
+        model: "gpt-4.1-mini",
+    },
+];
+
+pub fn catalog() -> Vec<Model> {
+    let mut models = Vec::new();
+    if cfg!(debug_assertions) {
+        models.extend([MOCK, TEST]);
+    }
+    models.extend(OPENAI);
+    models
+}
+
+impl Model {
+    pub fn resolve(provider: &str, model: &str) -> Result<Self, Error> {
+        catalog()
+            .into_iter()
+            .find(|p| p.provider == provider && p.model == model)
+            .ok_or(Error::Model)
+    }
+
+    pub fn online(self) -> bool {
+        self.provider == "openai"
+    }
+}
+
+// Only crosses a private Rust channel. Never serialize or derive Debug for this type.
+pub(crate) struct Launch {
+    pub model: Model,
+    pub cwd: PathBuf,
+    pub key: Option<String>,
+}
+
+pub(crate) fn failure_message(code: &str) -> &'static str {
+    match code {
+        "AUTH_REQUIRED" => "OpenAI 拒绝了凭据，请在设置中检查或替换密钥。",
+        "MODEL_UNAVAILABLE" => "当前模型不可用，请检查账户权限或在设置中重新选择模型。",
+        "PROXY_ERROR" => "代理连接失败，请检查网络和代理设置。",
+        "NETWORK" => "连接中断，请检查网络后重新发送。",
+        "CONFIG_ERROR" => "无法加载模型配置，请检查设置和本机适配器。",
+        "TOOLSET_MISMATCH" => "工具集合不匹配，已阻止运行。请检查适配器版本。",
+        _ => "模型请求未完成，请检查设置、额度或稍后重试。",
+    }
+}

@@ -507,3 +507,211 @@ fn a_stopping_job_keeps_the_global_slot_until_the_terminal_receipt() {
     wait_for_session(&book, &a, "interrupted");
     assert!(book.active().is_none());
 }
+
+use std::sync::Arc;
+use xiuer_harness::provider::{DISCLOSURE, Model};
+
+fn provider_runtime(dir: &Sandbox, scenario: &'static str) -> (Runtime, Arc<AtomicUsize>) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let launches = count.clone();
+    let host = Runtime::with_adapter(dir.0.join("private"), move |model| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut cmd = Command::new(env!("XIUER_DEV_NODE"));
+        cmd.current_dir(root)
+            .arg(root.join("tests/provider-worker.mjs"))
+            .arg((launches.fetch_add(1, Ordering::Relaxed) + 1).to_string())
+            .arg(scenario)
+            .arg(model.model)
+            .env("OPENAI_API_KEY", "untrusted")
+            .env("HTTPS_PROXY", "untrusted")
+            .env("NODE_OPTIONS", "--invalid-option");
+        Ok(cmd)
+    })
+    .unwrap();
+    (host, count)
+}
+
+fn online(book: &Sessions, dir: &Sandbox, workspace: &str) -> String {
+    book.open_model(
+        workspace,
+        dir.0.clone(),
+        Model::resolve("openai", "gpt-5-mini").unwrap(),
+    )
+    .unwrap()
+    .session_id
+}
+
+#[test]
+fn consent_is_scoped_and_precedes_credentials_launch_and_recording() {
+    let dir = Sandbox::new();
+    let (runtime, count) = provider_runtime(&dir, "ok");
+    let book = Sessions::default();
+    let a = online(&book, &dir, "a");
+    let b = online(&book, &dir, "b");
+    for (provider, version) in [("openai", "old"), ("mock", DISCLOSURE)] {
+        assert_eq!(
+            book.decide(&runtime, "a", provider, version, true),
+            Err(SessionError::BadRequest)
+        );
+    }
+    assert_eq!(
+        Model::resolve("openai", "fixture-v1"),
+        Err(SessionError::Model)
+    );
+    assert_eq!(
+        book.start_with(&runtime, &a, "1", "private", || panic!()),
+        Err(SessionError::Consent)
+    );
+    book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+        .unwrap();
+    assert_eq!(
+        book.start_with(&runtime, &b, "1", "private", || panic!()),
+        Err(SessionError::Consent)
+    );
+    assert_eq!(
+        book.start(&runtime, &a, "1", "private"),
+        Err(SessionError::Credentials)
+    );
+    assert_eq!(
+        book.start_with(&runtime, &a, "1", "private", || Err(SessionError::Storage)),
+        Err(SessionError::Storage)
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    assert!(book.snapshot(&a).unwrap().messages.is_empty());
+    assert!(book.snapshot(&b).unwrap().messages.is_empty());
+}
+
+#[test]
+fn an_external_key_change_also_prevents_reusing_the_authenticated_process() {
+    let dir = Sandbox::new();
+    let (runtime, count) = provider_runtime(&dir, "ok");
+    let book = Sessions::default();
+    let id = online(&book, &dir, "a");
+    book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+        .unwrap();
+    for (i, key) in ["synthetic-first", "synthetic-first", "synthetic-second"]
+        .iter()
+        .enumerate()
+    {
+        book.start_with(&runtime, &id, &i.to_string(), "one", || Ok((*key).into()))
+            .unwrap();
+        wait_for_session(&book, &id, "completed");
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn rotation_discards_the_old_worker_and_removal_preserves_only_local_messages() {
+    let dir = Sandbox::new();
+    let (runtime, count) = provider_runtime(&dir, "ok");
+    let book = Sessions::default();
+    let id = online(&book, &dir, "a");
+    let grant = || {
+        book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+            .unwrap()
+    };
+    grant();
+    book.start_with(&runtime, &id, "1", "one", || Ok("synthetic-first".into()))
+        .unwrap();
+    let first = wait_for_session(&book, &id, "completed");
+    assert_eq!(first.messages.len(), 2);
+    let change = book.begin_credential_change(&runtime).unwrap();
+    assert_eq!(
+        book.start_with(&runtime, &id, "2", "two", || panic!()),
+        Err(SessionError::Busy)
+    );
+    assert!(matches!(
+        book.begin_credential_change(&runtime),
+        Err(SessionError::Busy)
+    ));
+    change.changed();
+    drop(change);
+    assert!(book.grants().is_empty());
+    grant();
+    book.start_with(&runtime, &id, "2", "two", || Ok("synthetic-second".into()))
+        .unwrap();
+    wait_for_session(&book, &id, "completed");
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    book.begin_credential_change(&runtime).unwrap().changed();
+    assert_eq!(
+        book.start(&runtime, &id, "3", "three"),
+        Err(SessionError::Consent)
+    );
+    grant();
+    assert_eq!(
+        book.start(&runtime, &id, "3", "three"),
+        Err(SessionError::Credentials)
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    let view = book.snapshot(&id).unwrap();
+    assert_eq!(view.messages.len(), 4);
+    assert!(!serde_json::to_string(&view).unwrap().contains("synthetic"));
+}
+
+#[test]
+fn revoke_stops_only_the_target_project_and_model_changes_are_idle_and_provider_bound() {
+    let dir = Sandbox::new();
+    let (runtime, _) = provider_runtime(&dir, "hold");
+    let book = Sessions::default();
+    let id = online(&book, &dir, "a");
+    online(&book, &dir, "b");
+    let decide = |project, allow| {
+        book.decide(&runtime, project, "openai", DISCLOSURE, allow)
+            .unwrap()
+    };
+    decide("a", true);
+    decide("b", true);
+    assert!(matches!(
+        book.configure(&runtime, &id, "read", "sdk-fixture"),
+        Err(SessionError::Model)
+    ));
+    assert!(matches!(
+        book.configure(&runtime, &id, "confirm", "gpt-5-mini"),
+        Err(SessionError::BadRequest)
+    ));
+    let view = book
+        .configure(&runtime, &id, "read", "gpt-4.1-mini")
+        .unwrap();
+    assert_eq!(view.selection.model, "gpt-4.1-mini");
+    book.start_with(&runtime, &id, "1", "one", || Ok("synthetic-first".into()))
+        .unwrap();
+    wait_for_session(&book, &id, "running");
+    assert!(matches!(
+        book.configure(&runtime, &id, "read", "gpt-5-mini"),
+        Err(SessionError::Busy)
+    ));
+    assert!(matches!(
+        book.begin_credential_change(&runtime),
+        Err(SessionError::Busy)
+    ));
+    decide("b", false);
+    assert_eq!(book.active(), Some(id.clone()));
+    decide("a", false);
+    wait_for_session(&book, &id, "cancelled");
+    assert_eq!(
+        book.start(&runtime, &id, "2", "two"),
+        Err(SessionError::Consent)
+    );
+}
+
+#[test]
+fn sdk_tool_calls_reach_rust_for_denial_and_raw_auth_failures_are_redacted() {
+    for (scenario, state) in [("tool", "completed"), ("denied", "failed")] {
+        let dir = Sandbox::new();
+        let (runtime, _) = provider_runtime(&dir, scenario);
+        let book = Sessions::default();
+        let id = online(&book, &dir, "a");
+        book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+            .unwrap();
+        book.start_with(&runtime, &id, "1", "one", || Ok("synthetic-first".into()))
+            .unwrap();
+        let view = wait_for_session(&book, &id, state);
+        assert!(!serde_json::to_string(&view).unwrap().contains("synthetic"));
+        if scenario == "denied" {
+            assert!(view.run.unwrap().reason.unwrap().contains("密钥"));
+            assert_eq!(view.messages.len(), 1);
+        } else {
+            assert_eq!(view.messages.len(), 2);
+        }
+    }
+}

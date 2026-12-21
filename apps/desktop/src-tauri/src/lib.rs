@@ -1,5 +1,6 @@
 //! Desktop ownership of the application lock and trusted adapter installation.
 mod desktop;
+mod vault;
 pub use desktop::{builder, handle_event};
 use std::{
     fs::{self, File, TryLockError},
@@ -13,12 +14,19 @@ pub struct DesktopRuntime {
     // Drop order matters: join the supervisor and reap the worker before unlocking.
     pub harness: Runtime,
     pub sessions: Sessions,
+    vault: vault::Vault,
     projects: Vec<desktop::Project>,
     available: bool,
     _lock: File,
 }
 
 impl DesktopRuntime {
+    pub fn open_system(data: &Path, resources: &Path) -> io::Result<Self> {
+        let mut host = Self::open(data, resources)?;
+        host.vault = vault::Vault::System;
+        Ok(host)
+    }
+
     pub fn open(data: &Path, resources: &Path) -> io::Result<Self> {
         fs::create_dir_all(data)?;
         let lock = File::options()
@@ -32,17 +40,25 @@ impl DesktopRuntime {
             TryLockError::Error(e) => e,
         })?;
         let (node, root) = installation(resources);
-        let entry = root.join("packages/pi-worker/dist/mock.js");
-        let available = node.is_file() && entry.is_file();
-        let harness = Runtime::new(move || {
+        let mock = root.join("packages/pi-worker/dist/mock.js");
+        let sdk = root.join("packages/pi-worker/dist/sdk.js");
+        let available =
+            node.is_file() && sdk.is_file() && (!cfg!(debug_assertions) || mock.is_file());
+        let harness = Runtime::with_adapter(data.join("pi-home"), move |model| {
             let mut command = Command::new(&node);
-            command.current_dir(&root).arg(&entry);
+            let entry = if model == xiuer_harness::provider::MOCK {
+                &mock
+            } else {
+                &sdk
+            };
+            command.current_dir(&root).arg(entry);
             Ok(command)
         })
         .map_err(|_| io::Error::other("cannot initialize supervisor"))?;
         Ok(Self {
             harness,
             sessions: Sessions::default(),
+            vault: vault::Vault::Disabled,
             projects: Vec::new(),
             available,
             _lock: lock,

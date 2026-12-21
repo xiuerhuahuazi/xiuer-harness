@@ -1,10 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { draftError, type Message, type Project, type RunState, type Session, type Workbench } from "./workbench";
+import { draftError, type Message, type Project, type Providers, type RunState, type Selection, type Session, type Workbench } from "./workbench";
 
 type Workspace = { workspaceId: string; name: string; displayPath: string; mode: "read" };
-type Index = { projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean };
-export type Snapshot = {
+type Index = { projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
+  defaultModel: Selection; grants: string[] };
+export type Snapshot = Selection & {
   sessionId: string; workspaceId: string; revision: number; title: string;
   messages: Message[]; run: RunState | null;
 };
@@ -29,7 +30,12 @@ async function request<T>(command: string, fields: object = {}): Promise<T> {
 export const nativeBridge = {
   list: () => request<Index>("workspace.list"),
   pick: (temporary: boolean) => request<Workspace | null>(temporary ? "workspace.temporary" : "workspace.pick"),
-  open: (workspaceId: string) => request<Snapshot>("session.open", { workspaceId, provider: "mock", model: "fixture-v1" }),
+  open: (workspaceId: string, selection: Selection) => request<Snapshot>("session.open", { workspaceId, ...selection }),
+  providers: () => request<Providers>("provider.list"),
+  credential: (action: "set" | "remove") => request<{ configured: boolean }>("provider.configure", { provider: "openai", action }),
+  decide: (workspaceId: string, disclosureVersion: string, allow: boolean) =>
+    request<{ grants: string[] }>("consent.decide", { workspaceId, provider: "openai", disclosureVersion, allow }),
+  configure: (sessionId: string, model: string) => request<Snapshot>("session.configure", { sessionId, mode: "read", model }),
   snapshot: (sessionId: string) => request<Snapshot>("run.snapshot", { sessionId }),
   subscribe: (sessionId: string, afterRevision: number, receive: (change: Change) => void) =>
     request<null>("run.subscribe", { sessionId, afterRevision, channel: new Channel(receive) }),
@@ -70,9 +76,14 @@ const suggestions = [
   { icon: "flask", label: "模拟重试", prompt: "/retry" },
   { icon: "code", label: "等待我停止", prompt: "/wait" },
 ] as const;
+const smoke = [{ icon: "flask", label: "填入测试消息", prompt: "请只回复「连接成功」。" }] as const;
 
 // The WebView owns drafts and selection. Each Rust session owns one replaceable subscription.
 export class LocalClient {
+  private providers?: Providers;
+  private grants: string[] = [];
+  private defaultModel?: Selection;
+  private updating = false;
   private views = new Map<string, Snapshot>();
   private projects: Project[] = [];
   private drafts = new Map<string, string>();
@@ -108,24 +119,68 @@ export class LocalClient {
   private materialize(): Workbench {
     const sessions: Session[] = Array.from(this.views.values(), view => ({
       id: view.sessionId, projectId: view.workspaceId, title: view.title,
+      selection: { provider: view.provider, model: view.model },
       messages: view.messages, run: view.run, draft: this.drafts.get(view.sessionId) ?? "",
     }));
-    const session = sessions.find(s => s.id === this.selected) ?? sessions[0]
+    const session: Session = sessions.find(s => s.id === this.selected) ?? sessions[0]
       ?? { id: "", projectId: "", title: "开始", messages: [], draft: "" };
     const playing = Array.from(this.views.values()).find(active)?.sessionId;
     return {
-      projects: this.projects, sessions, session, playing, suggestions,
+      projects: this.projects, sessions, session, playing,
+      suggestions: session.selection?.model === "fixture-v1" ? suggestions : smoke,
       select: id => this.select(id),
       create: id => { void this.open(id); },
       edit: text => { this.drafts.set(session.id, text); this.emit(); },
       submit: () => { void this.submit(session); },
       stop: () => { void this.stop(session); },
       local: {
+        providers: this.providers, allowed: this.grants.includes(session.projectId), updating: this.updating,
+        refreshProviders: () => { void this.updateProviders(); },
+        credential: action => { void this.updateProviders(() => this.api.credential(action)); },
+        consent: allow => { void this.decide(session, allow); },
+        choose: selection => { void this.choose(session, selection); },
         pick: (temporary = false) => { void this.open(undefined, temporary); },
         reconnect: () => { void this.restore(); },
         sending: this.sending, loading: this.loading, available: this.available, error: this.error,
       },
     };
+  }
+
+  private async updateProviders(change?: () => Promise<unknown>) {
+    if (this.updating) return;
+    this.updating = true;
+    this.error = undefined;
+    this.emit();
+    try {
+      if (change) await change();
+      this.providers = await this.api.providers();
+      this.grants = this.providers.grants;
+    } catch (error) {
+      this.grants = [];
+      this.report(error);
+    } finally { this.updating = false; this.emit(); }
+  }
+
+  async decide(session: Session, allow: boolean) {
+    if (!this.providers || !session.projectId || (allow && session.selection?.provider !== "openai")) return;
+    const version = this.providers.disclosureVersion;
+    if (allow && version !== "openai-v1") return;
+    await this.updateProviders(() => this.api.decide(session.projectId, version, allow));
+  }
+
+  async choose(session: Session, selection: Selection) {
+    if (!session.id || this.loading || this.sending || this.updating || this.state.playing) return;
+    if (session.selection?.provider !== selection.provider) {
+      return this.open(session.projectId, false, selection);
+    }
+    if (session.selection.model === selection.model) return;
+    this.loading = true;
+    this.error = undefined;
+    this.emit();
+    try {
+      await this.connect(session.id, await this.api.configure(session.id, selection.model));
+    } catch (error) { this.report(error); }
+    finally { this.loading = false; this.emit(); }
   }
 
   private select(id: string) {
@@ -142,8 +197,10 @@ export class LocalClient {
     this.emit();
     try {
       const index = await this.api.list();
+      this.grants = index.grants;
+      this.defaultModel = index.defaultModel;
       this.available = index.available;
-      if (!this.available) this.error = "此构建缺少模拟运行时。请打开本机演示版，或在源码目录运行 npm run desktop。";
+      if (!this.available) this.error = "此构建缺少运行时。请打开本机演示版，或在源码目录运行 npm run desktop。";
       this.projects = index.projects.map(project);
       const chosen = typeof history === "undefined" ? undefined : history.state?.session;
       this.selected = index.sessionIds.includes(chosen) ? chosen : index.activeSessionId ?? index.sessionIds[0] ?? "";
@@ -194,8 +251,8 @@ export class LocalClient {
     } catch (error) { this.report(error); }
   }
 
-  async open(workspaceId?: string, temporary = false) {
-    if (this.loading || !this.available) return;
+  async open(workspaceId?: string, temporary = false, selection?: Selection) {
+    if (this.loading || !this.available || !this.defaultModel) return;
     this.loading = true;
     this.error = undefined;
     this.emit();
@@ -208,7 +265,9 @@ export class LocalClient {
         const existing = this.state.sessions.find(s => s.projectId === workspaceId);
         if (existing) return this.select(existing.id);
       }
-      const view = await this.api.open(workspaceId);
+      const current = this.state.session;
+      const sameProject = current.projectId === workspaceId ? current.selection : undefined;
+      const view = await this.api.open(workspaceId, selection ?? sameProject ?? this.defaultModel);
       await this.connect(view.sessionId, view);
       this.select(view.sessionId);
     } catch (error) { this.report(error); }
@@ -217,7 +276,8 @@ export class LocalClient {
 
   async submit(session: Session) {
     const { id, draft } = session;
-    if (!id || !this.available || this.loading || this.sending || this.state.playing || draftError(draft)) return;
+    if (!id || !this.available || this.loading || this.updating || this.sending || this.state.playing || draftError(draft)) return;
+    if (session.selection?.provider === "openai" && !this.grants.includes(session.projectId)) return;
     this.sending = true;
     this.error = undefined;
     this.emit();

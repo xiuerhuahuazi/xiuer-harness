@@ -30,7 +30,7 @@ fn main() {
     fs::remove_dir(data).unwrap();
     assert_eq!(status, 0);
     println!(
-        "PASS  Native workbench, real IPC and adapter, refresh, cancellation and resubmission."
+        "PASS  Native workbench, real IPC and adapter, refresh, cancellation, Pi SDK, model switch and consent gate."
     );
 }
 
@@ -122,4 +122,24 @@ fn smoke(window: tauri::WebviewWindow) {
         .unwrap();
     wait(completed);
     wait("document.querySelector('.user p')?.textContent === '另一个会话'");
+    click(".toolbar button.mode");
+    click("[data-model=\"sdk-fixture\"]");
+    wait("document.querySelector('.toolbar button.mode')?.textContent.includes('Pi SDK')");
+    click("dialog [aria-label=\"关闭\"]");
+    wait(
+        "document.querySelectorAll('.user').length === 1 && document.querySelector('textarea')?.value === ''",
+    );
+    type_text("/project-command");
+    click(send);
+    wait(
+        "document.querySelector('.assistant:last-of-type p')?.textContent === '这是 Pi SDK 离线模拟回复。' && !document.querySelector('.progress')",
+    );
+    click(".toolbar button.mode");
+    click("[data-model=\"gpt-5-mini\"]");
+    wait(
+        "document.querySelector('.disclosure')?.textContent.includes('提示词') && document.querySelector('.disclosure button')?.disabled",
+    );
+    click("dialog [aria-label=\"关闭\"]");
+    type_text("未授权内容");
+    wait("document.querySelector('.send')?.disabled && !document.querySelector('.user')");
 }

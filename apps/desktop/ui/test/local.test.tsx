@@ -5,9 +5,12 @@ import { App } from "../src/App";
 import { advance, LocalClient, type Change, type Snapshot, type nativeBridge } from "../src/local";
 import type { RunState } from "../src/workbench";
 
+const defaultModel = { provider: "mock", model: "fixture-v1" } as const;
+const online = { provider: "openai", model: "gpt-5-mini" } as const;
 const project = { workspaceId: "example", name: "示例", displayPath: "临时目录/示例", mode: "read" as const };
 const running: RunState = { runId: "r", state: "running", reason: null, attempt: null, stopRequested: false };
 const before: Snapshot = {
+  ...defaultModel,
   sessionId: "a", workspaceId: "example", title: "测试", revision: 2, run: running,
   messages: [{ role: "user", text: "/retry", runId: "r", messageId: "r" }],
 };
@@ -22,7 +25,11 @@ const blank: Snapshot = { ...before, revision: 0, messages: [], run: null };
 
 function bridge(overrides: Partial<typeof nativeBridge>): typeof nativeBridge {
   return {
-    async list() { return { projects: [project], sessionIds: ["a"], activeSessionId: null, available: true }; },
+    async list() { return { projects: [project], sessionIds: ["a"], activeSessionId: null, available: true, defaultModel, grants: [] }; },
+    async providers() { return { models: [defaultModel, online], defaultModel, grants: [], disclosureVersion: "openai-v1", configured: false }; },
+    async credential() { throw new Error("unexpected credential change"); },
+    async configure() { throw new Error("unexpected model change"); },
+    async decide() { throw new Error("unexpected consent"); },
     async pick() { return null; },
     async open() { return blank; },
     async snapshot() { return blank; },
@@ -34,7 +41,7 @@ function bridge(overrides: Partial<typeof nativeBridge>): typeof nativeBridge {
 }
 
 test("native entry is empty until Rust returns a workspace and cancellation preserves current state", async () => {
-  const empty = new LocalClient(bridge({ async list() { return { projects: [], sessionIds: [], activeSessionId: null, available: true }; } }));
+  const empty = new LocalClient(bridge({ async list() { return { projects: [], sessionIds: [], activeSessionId: null, available: true, defaultModel, grants: [] }; } }));
   await empty.restore();
   const html = renderToStaticMarkup(<App platform="MacIntel" workbench={empty.snapshot()} />);
   assert.match(html, /打开文件夹.*最近项目.*设置.*本机模拟.*使用临时项目/);
@@ -154,4 +161,52 @@ test("a failed run without assistant text still has a visible reason and a manua
   const html = renderToStaticMarkup(<App platform="MacIntel" workbench={client.snapshot()} />);
   assert.match(html, /任务已中断。.*放回输入框/);
   assert.doesNotMatch(html, /正在模拟回复/);
+});
+
+test("A06 switching providers isolates history and drafts, consent alone does not send", async () => {
+  let grants: string[] = [];
+  const starts: string[] = [];
+  const catalog = { defaultModel, models: [defaultModel, online], disclosureVersion: "openai-v1", configured: true };
+  const client = new LocalClient(bridge({
+    async providers() { return { ...catalog, grants }; },
+    async decide(workspace, version, allow) {
+      assert.equal(version, "openai-v1");
+      grants = allow ? [workspace] : [];
+      return { grants };
+    },
+    async snapshot(id) { return id === "a" ? after : { ...blank, sessionId: id, ...online }; },
+    async open(workspace, model) {
+      assert.equal(workspace, project.workspaceId);
+      assert.deepEqual(model, online);
+      return { ...blank, ...online, sessionId: "b" };
+    },
+    async configure(id, model) { return { ...blank, ...online, sessionId: id, model, revision: 1 }; },
+    async start(id, _, text) { starts.push(id + text); return running; },
+  }));
+  await client.restore();
+  client.snapshot().edit("原会话的草稿");
+  await client.choose(client.snapshot().session, online);
+  assert.equal(client.snapshot().session.id, "b");
+  assert.deepEqual(client.snapshot().session.messages, []);
+  assert.equal(client.snapshot().session.draft, "");
+  client.snapshot().edit("手动测试");
+  client.snapshot().local!.refreshProviders();
+  await new Promise(resolve => setImmediate(resolve));
+  await client.submit(client.snapshot().session);
+  const app = () => renderToStaticMarkup(<App platform="MacIntel" workbench={client.snapshot()} />);
+  assert.match(app(), /设置密钥与发送授权.*尚未允许向 OpenAI 发送对话/);
+  assert.doesNotMatch(app(), /本机模拟|离线模拟|模拟重试/);
+  await client.decide(client.snapshot().session, true);
+  await client.choose(client.snapshot().session, { ...online, model: "gpt-4.1-mini" });
+  assert.match(app(), /gpt-4.1-mini.*可能计费/);
+  assert.equal(client.snapshot().session.id, "b");
+  await client.decide(client.snapshot().session, false);
+  await client.submit(client.snapshot().session);
+  await client.decide(client.snapshot().session, true);
+  assert.deepEqual(starts, []);
+  await client.submit(client.snapshot().session);
+  assert.deepEqual(starts, ["b手动测试"]);
+  client.snapshot().select("a");
+  assert.equal(client.snapshot().session.draft, "原会话的草稿");
+  assert.deepEqual(client.snapshot().session.messages, after.messages);
 });

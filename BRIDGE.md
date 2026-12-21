@@ -32,12 +32,16 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 | `run.subscribe` | `sessionId, afterRevision` 和专用 Channel | 返回连续增量，过旧则返回 `RESYNC_REQUIRED` |
 | `diagnostics.check` | `provider, model, scope` | scope 取 local 或 network。后者需用户触发并提示可能消耗额度，使用固定非敏感输入 |
 
-### T03 本机演示绑定
+### T04 本机演示绑定
 
 主窗口本地页面通过 `invoke("workbench", { request })` 发送带 `command` 的对象。Rust 依据调用来源核对窗口标签和本地来源，拒绝未知字段和命令。现有窗口权限不变。具体字段由 `apps/desktop/ui/src/local.ts` 和 `apps/desktop/src-tauri/src/desktop.rs` 绑定，原生窗口测试覆盖实际序列化。
 
-- `workspace.pick` 无路径入参，取消返回 null。演示专用 `workspace.temporary` 无入参，直接选取系统临时目录。两者返回 `workspaceId, name, displayPath, mode`。`workspace.list` 一次返回本轮 `projects, sessionIds, activeSessionId, available`。缺少本机运行环境时禁止发送。
-- `session.open` 新建只接受 `mock` 和 `fixture-v1`。打开已有会话必须匹配工作区。`run.snapshot` 返回该会话的最新消息和运行，带可选运行编号时核对当前运行。快照包含 `sessionId, workspaceId, revision, title, mode, status, run, messages, tools, pendingApproval, fileOutcome`。工具列表为空，审批、文件结果均为 null。
+- `workspace.pick` 无路径入参，取消返回 null。演示专用 `workspace.temporary` 无入参，直接选取系统临时目录。两者返回 `workspaceId, name, displayPath, mode`。`workspace.list` 一次返回本轮 `projects, sessionIds, activeSessionId, available, defaultModel, grants`。缺少本机运行环境时禁止发送。
+- `provider.list` 返回 `models, defaultModel, configured, disclosureVersion, grants`。模型以 `{provider, model}` 表示。唯一在线提供商为 `openai`，其 configured 为布尔值，凭据库状态不可用时为 null。grants 列出本次应用进程中已允许该提供商的工作区编号。查询不请求网络。
+- `provider.configure` 仅接收 `openai` 和 `set` 或 `remove`。先回收持有旧凭据的适配器，原生对话框关闭前禁止新任务。成功保存、替换或移除后清空所有项目的 OpenAI 授权。取消保留原状态，结果仅含 configured。WebView 提交密钥字段会被拒绝。
+- `consent.decide` 要求已有在线会话的工作区、`openai`、`openai-v1` 和布尔值 allow。撤回时同步回收该工作区的在线进程，包括启动中的请求。返回更新后的 grants。无同意时 `run.start` 返回 `CONSENT_REQUIRED`，不查询密钥。密钥缺失返回 `AUTH_REQUIRED`，不启动进程或记录用户消息。
+- `session.open` 新建只接受目录中的提供商和模型组合。打开已有会话必须匹配工作区，不能覆盖模型。`session.configure` 仅在空闲时接受 read 和原提供商的模型。模型变化后废弃旧进程和订阅，增加 revision，返回新快照。界面用新版本重新订阅，下次提交时重建并核对工具。
+- `run.snapshot` 返回该会话的最新消息和运行，带可选运行编号时核对当前运行。快照包含 `sessionId, workspaceId, provider, model, revision, title, mode, status, run, messages, tools, pendingApproval, fileOutcome`。工具列表为空，审批、文件结果均为 null。
 - `run.start` 以会话和 `clientRequestId` 去重。编号非空且不超过 128 字节。先查原请求，再检查应用是否忙。正文相同返回原运行与状态，不新增消息。正文不同返回 `BAD_REQUEST`。发送回执丢失时，用户手动重试同一份草稿复用编号。`run.cancel` 同时绑定会话和运行编号，停止期间仍占用全局运行槽。
 - `run.subscribe` 传入 `sessionId, afterRevision, channel`。每个会话独立保留最近 128 个事件，交接订阅与补发缺口串行执行，超出范围返回 `RESYNC_REQUIRED`。重新同步时丢弃旧订阅回调。运行期间定期核对版本，覆盖最后一个事件丢失且没有后续事件的情形。
 - 首个 `run.changed` 带标题和已接受的用户消息。后续状态包含 `runId, state, reason, stopRequested, attempt`。消息按运行、角色和消息编号定位。模拟重试在两段增量之间发生，`message.final` 直接替换相同编号的内容。中断只允许用户主动重新发送。
@@ -86,6 +90,18 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 - 仅开放 `new`、`read`、`mock` 和 `fixture-v1` 组合。此处的 `sdkVersion` 是模拟握手基线，模拟入口不加载 SDK。读工具名用于校验集合，实际请求一律由 Rust 返回 `DENIED`，停止后新请求返回 `CANCELLED`。没有目录授权、模型连接和持久化。
 - 普通文本产生多段增量和一条最终消息。固定输入 `/wait` 等待取消，`/retry` 模拟尚未稳定的早期结束、重试和最终完成。两者仅用于离线演示，不是 v1 新消息。畸形帧和故障注入只在测试进程中产生。
 - 双向帧队列都有界。相邻的相同帧可去重，已退役进程的 epoch 不进入当前序列。进度积压时暂停取帧，预留停止和终态的位置。恢复消费后继续处理，停止请求仍可受理。持续满队列达到 1 秒时回收进程并标记中断。不会自动重发文本。退役进程的回执不会使下次运行完成。
+
+### T04 SDK 绑定
+
+| 提供商 | 模型 | 固定入口 | 范围 |
+| --- | --- | --- | --- |
+| mock | fixture-v1 | dist/mock.js | 仅开发构建，T02 的重试与停止样例 |
+| mock | sdk-fixture | dist/sdk.js | 仅开发构建，Pi SDK 消费内存 SSE 响应 |
+| openai | gpt-5-mini、gpt-4.1-mini | dist/sdk.js | 用户手动配置并授权，限直连 `https://api.openai.com/v1/responses` |
+
+入口相对于受信的 `packages/pi-worker`。清空环境后只传必要系统变量、私有 home、私有 agentDir、逻辑 cwd 和关闭模型发现的标志。在线启动额外传入专用凭据变量，适配器在导入 SDK 前删除变量，只向内存模型运行时设置所选提供商的凭据。命令行、v1 帧、会话快照和错误中都不含该凭据。
+
+SDK 使用空的资源加载器、内存设置和内存会话。拒绝模型回退，校验 SDK 实际提供商、模型和 `getActiveToolNames()`。不展开斜杠命令、技能和模板。剔除系统提示中的路径和环境段落。流式增量和最终消息由同一订阅产生，收到 `agent_settled` 且有有效回复才完成。工具仅向 Rust 请求，当前一律拒绝。错误用固定原因码分类，界面只展示受控提示。参见[合成在线协议样例](contracts/examples/09-provider.jsonl)和[非法帧](contracts/examples/invalid-frames.jsonl)。
 
 ### B2　消息字段
 

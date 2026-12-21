@@ -369,3 +369,25 @@ dd { overflow-wrap: anywhere; text-align: right; }
 .notice { margin: 12px 20px 0; color: var(--error); justify-content: center; }
 .notice button, .outcome button { color: var(--accent); padding: 4px 7px; }
 .session small, .project svg, .breadcrumb svg { flex: none; }
+
+/* Keep the close button reachable when the disclosure is open on compact windows. */
+dialog[aria-label="设置"] { width: min(476px, 92vw); }
+.modal-content > .panel-heading { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.settings-tabs { display: flex; padding: 3px; gap: 4px; background: var(--rail); border-radius: 10px; margin-bottom: 16px; }
+.settings-tabs button { flex: 1; font-size: 13px; height: 32px; color: var(--muted); }
+.settings-tabs button[aria-pressed="true"] { color: var(--ink); background: var(--surface); box-shadow: 0 1px 4px var(--shadow); }
+.provider-settings button:disabled { opacity: .55; }
+.provider-settings p { margin-top: 10px; }
+.provider-settings [role="alert"], .provider-settings .remove-key { color: var(--error); }
+.model-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.model-list button { text-align: left; justify-content: flex-start; padding: 10px 14px; gap: 12px; border: 1px solid var(--border); }
+.model-list button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--tint); }
+.provider-settings small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.credential-row { display: flex; align-items: center; gap: 6px; margin-top: 16px; padding: 14px 0; border-block: 1px solid var(--line); }
+.credential-row div { margin-right: auto; }
+.credential-row button, .disclosure button { color: var(--accent); padding: 6px 10px; font-size: 13px; }
+.credential-row button:last-child, .disclosure button { border: 1px solid var(--border); background: var(--surface); }
+.disclosure { margin-top: 16px; padding: 14px 16px; border-radius: 12px; background: var(--tint); }
+.disclosure strong { color: var(--accent); display: flex; align-items: center; gap: 6px; }
+.disclosure p { color: var(--text); margin: 8px 0 12px; }
+.credential-row button:last-child:hover, .disclosure button:hover { border-color: var(--accent); }

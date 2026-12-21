@@ -1,4 +1,26 @@
 fn main() {
+    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => {
+            println!("cargo:rerun-if-changed=src/vault.m");
+            cc::Build::new()
+                .file("src/vault.m")
+                .flag("-fobjc-arc")
+                .compile("vault");
+            println!("cargo:rustc-link-lib=framework=Security");
+            println!("cargo:rustc-link-lib=framework=AppKit");
+        }
+        Ok("windows") => {
+            println!("cargo:rerun-if-changed=src/vault.c");
+            cc::Build::new()
+                .file("src/vault.c")
+                .flag_if_supported("/utf-8")
+                .compile("vault");
+            println!("cargo:rustc-link-lib=credui");
+            println!("cargo:rustc-link-lib=advapi32");
+            println!("cargo:rustc-link-lib=user32");
+        }
+        _ => panic!("Unsupported desktop platform"),
+    }
     // Resolve the developer toolchain once, never from a selected project at runtime.
     if std::env::var("PROFILE").as_deref() == Ok("debug") {
         let node = std::process::Command::new("node")

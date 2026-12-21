@@ -24,6 +24,7 @@ export function App({ workbench, platform, desktopWindow }: {
 }) {
   const { projects, sessions, session, playing, suggestions, edit, submit, stop, local } = workbench;
   const project = projects.find(item => item.id === session.projectId);
+  const online = session.selection?.provider === "openai";
 
   const [modal, setModal] = useState<"search" | "settings" | "navigation" | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -41,6 +42,10 @@ export function App({ workbench, platform, desktopWindow }: {
   // Tauri's deep drag regions skip interactive descendants, including icons inside buttons.
   const dragRegion = titlebar ? "deep" : undefined;
   const close = () => setModal(null);
+  function settings() {
+    local?.refreshProviders();
+    setModal("settings");
+  }
 
   useEffect(() => {
     if (!compact && modal === "navigation") setModal(null);
@@ -69,7 +74,7 @@ export function App({ workbench, platform, desktopWindow }: {
       local={local && { ...local, pick: () => { close(); local.pick(); } }}
       select={select} modifier={modifier} titlebar={titlebar}
       create={projectId => { workbench.create(projectId); close(); }}
-      search={() => setModal("search")} settings={() => setModal("settings")}
+      search={() => setModal("search")} settings={settings}
       collapse={() => modal === "navigation" ? close() : setCollapsed(true)} />
   );
   const panel = (
@@ -96,7 +101,7 @@ export function App({ workbench, platform, desktopWindow }: {
             {project && <><Icon name="right" size={14} /><strong className="truncate">{session.title}</strong></>}
           </div>
           <button className="local" title="查看本机状态" onClick={() => setDetails(!details)}>
-            <i />{local ? "本机模拟" : "本机预览"}
+            <i />{online ? "OpenAI" : local ? "本机模拟" : "本机预览"}
           </button>
           <button className="icon-button" aria-label="会话详情" title="会话详情"
             aria-expanded={details} onClick={() => setDetails(!details)}>
@@ -106,7 +111,7 @@ export function App({ workbench, platform, desktopWindow }: {
         </header>
         <div className="session-view">
           {local?.error && <div className="notice" role="alert">
-            {local.error}<button onClick={local.reconnect}>重新同步</button>
+            {local.error}<button onClick={online ? settings : local.reconnect}>{online ? "打开设置" : "重新同步"}</button>
           </div>}
           {local && !project ? (
             <section className="conversation empty start">
@@ -123,9 +128,10 @@ export function App({ workbench, platform, desktopWindow }: {
           ) : (
             <Conversation key={session.id} session={session} playing={playing} suggestions={suggestions}
               local={local} edit={edit} submit={submit} stop={stop} resume={() => playing && select(playing)}
-              details={() => setDetails(true)} />
+              details={() => setDetails(true)} settings={settings} />
           )}
-          <footer>{local ? "离线模拟 · 不读取项目文件，退出后清空会话" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
+          <footer>{online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
+            : local ? "离线模拟 · 不读取项目文件，退出后清空会话" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
         </div>
         {details && !drawer && panel}
       </main>
@@ -142,7 +148,8 @@ export function App({ workbench, platform, desktopWindow }: {
       )}
       {modal === "settings" && (
         <Modal key="settings" title="设置" close={close} controls={controls}>
-          <Settings appearance={appearance} change={setAppearance} modifier={modifier} local={!!local} />
+          <Settings appearance={appearance} change={setAppearance} modifier={modifier}
+            workbench={workbench} project={project?.name} />
         </Modal>
       )}
     </div>

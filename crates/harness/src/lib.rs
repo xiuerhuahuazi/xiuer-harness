@@ -1,6 +1,7 @@
 //! Engine-independent workspace permissions. New sessions always start read-only.
 
 mod protocol;
+pub mod provider;
 mod runtime;
 pub mod sessions;
 mod transport;
