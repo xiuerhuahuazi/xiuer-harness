@@ -16,8 +16,16 @@ concurrency:
 
 jobs:
   verify:
-    name: Windows CI
-    runs-on: windows-latest
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: Windows CI
+            runner: windows-latest
+          - check: macOS CI
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,6 +46,6 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Install locked dependencies, test and build Windows desktop
+      - name: Install locked dependencies, test and build desktop
         shell: pwsh
-        run: ./scripts/verify-windows.ps1
+        run: ./scripts/verify-desktop.ps1

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 126" fill="none">
+  <defs>
+    <linearGradient id="wing" x1="110" y1="42" x2="156" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#95EBD5"/><stop offset="1" stop-color="#39B99D"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="125" y1="87" x2="178" y2="19" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#115F58"/><stop offset="1" stop-color="#259D88"/>
+    </linearGradient>
+    <linearGradient id="face" x1="163" y1="15" x2="141" y2="102" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#60D6B7"/><stop offset=".65" stop-color="#1EAA8D"/><stop offset="1" stop-color="#158473"/>
+    </linearGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#1F846E" stop-opacity=".18"/><stop offset="1" stop-color="#1F846E" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="141" cy="112" rx="60" ry="8" fill="url(#shadow)"/>
+  <path d="M10 91C33 104 72 89 68 74C64 60 40 75 55 88C69 101 100 88 116 74"
+    stroke="#62BEAA" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="3 5"/>
+  <path d="M78 48 190 10 117 65Z" fill="url(#wing)"/>
+  <path d="M117 65 190 10 122 96Z" fill="url(#fold)"/>
+  <path d="m122 96 8-26 24 4Z" fill="#0C625C"/>
+  <path d="M129 70 190 10 164 94Z" fill="url(#face)"/>
+  <path d="m79 48 111-38-61 60" stroke="#D9FFF2" stroke-opacity=".6" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M78 11q0 10 10 10-10 0-10 10 0-10-10-10 10 0 10-10Z" fill="#3CB79D"/>
+  <path d="M219 53q0 8 8 8-8 0-8 8 0-8-8-8 8 0 8-8Z" fill="#EEB65B"/>
+  <circle cx="98" cy="14" r="2.5" fill="#E9BA68"/>
+  <circle cx="203" cy="84" r="3" fill="#72CFBC"/>
+  <circle cx="54" cy="46" r="2" fill="#9FDCCC"/>
+</svg>

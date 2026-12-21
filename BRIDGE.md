@@ -4,6 +4,13 @@
 
 ## A　界面与 Rust
 
+T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。两端均开放 `core:window:allow-start-dragging` 和 `core:window:allow-internal-toggle-maximize`，用于顶部拖动和双击缩放。窗口操作不进入下表的业务接口和适配层管道，也不改变工作区授权。
+
+| 平台 | CSP 的 `connect-src` | 额外的 `core:window` 能力 |
+|---|---|---|
+| macOS | `ipc://localhost` | 无，使用系统三键 |
+| Windows | `http://ipc.localhost`，仅 WebView2 本地 IPC | `allow-minimize`、`allow-is-maximized`、`allow-toggle-maximize`、`allow-close` |
+
 表中名称为逻辑接口。前端绑定应通过生成或共享类型保持字段一致。成功统一返回 `{ok:true,data}`，失败返回 `{ok:false,error:{code,message,retryable}}`。所有编号均为不透明字符串，持久时间用 UTC RFC 3339，展示时转换为本地时区。Rust 从调用上下文读取窗口身份，不接受表单自报的窗口身份。
 
 | 命令 | 业务入参 | 成功数据与约束 |
@@ -25,6 +32,22 @@
 | `run.subscribe` | `sessionId, afterRevision` 和专用 Channel | 返回连续增量，过旧则返回 `RESYNC_REQUIRED` |
 | `diagnostics.check` | `provider, model, scope` | scope 取 local 或 network。后者需用户触发并提示可能消耗额度，使用固定非敏感输入 |
 
+### T06 本机工作台绑定
+
+主窗口本地页面通过 `invoke("workbench", { request })` 发送带 `command` 的对象。Rust 依据调用来源核对窗口标签和本地来源，拒绝未知字段和命令。现有窗口权限不变。具体字段由 `apps/desktop/ui/src/local.ts` 和 `apps/desktop/src-tauri/src/desktop.rs` 绑定，原生窗口测试覆盖实际序列化。
+
+- `workspace.pick` 无路径入参，取消返回 null。原生选择器和授权窗口依次确认目录和只读权限。演示专用 `workspace.temporary` 无入参，不授予读取权限。两者返回 `workspaceId, name, displayPath, mode, readable`，readable 表示该目录身份有只读授权。`workspace.list` 返回本机 `projects, sessionIds, activeSessionId, available, defaultModel, grants, historyPath`。缺少本机运行环境时禁止发送。
+- `provider.list` 返回 `models, defaultModel, configured, disclosureVersion, grants`。模型以 `{provider, model}` 表示。本机 `ollama` 选项无需密钥。configured 只表示在线提供商 `openai` 的凭据状态，凭据库不可用时为 null。grants 列出本次应用进程中已允许该提供商的工作区编号。查询不请求网络。
+- `provider.configure` 仅接收 `openai` 和 `set` 或 `remove`。先回收持有旧凭据的适配器，原生对话框关闭前禁止新任务。成功保存、替换或移除后清空所有项目的 OpenAI 授权。取消保留原状态，结果仅含 configured。WebView 提交密钥字段会被拒绝。
+- `consent.decide` 要求已有在线会话的工作区、`openai`、`openai-v2` 和布尔值 allow。撤回时同步回收该工作区的在线进程，包括启动中的请求。返回更新后的 grants。无同意时 `run.start` 返回 `CONSENT_REQUIRED`，不查询密钥。密钥缺失返回 `AUTH_REQUIRED`，不启动进程或记录用户消息。
+- `session.list` 按项目返回最近更新的会话，每页最多 50 条。下一页使用上一页的 nextCursor，结束时为 null。标题从本机对话投影生成。
+- `session.clear` 仅接收 sessionId。取消返回 `{cleared:false}`。确认后重新检查版本、空闲状态和核对记录，释放该会话的工作进程。成功返回 `{cleared:true}`。伪造确认或路径字段被拒绝，未核对返回 REVIEW_REQUIRED。
+- `session.open` 新建只接受目录中的提供商和模型组合。打开已有会话必须匹配工作区，不能覆盖模型。`session.configure` 仅在空闲时接受 read 和原提供商的模型。模型变化后废弃旧进程和订阅，增加 revision，返回新快照。界面用新版本重新订阅，下次提交时重建并核对工具。
+- `run.snapshot` 返回该会话的最新消息和运行，带可选运行编号时核对当前运行。快照包含 `sessionId, workspaceId, provider, model, revision, title, mode, status, run, messages, tools, pendingApproval, fileOutcome, updatedAt, workspaceAvailable, historyTruncated, historyError`。工具列表从 Rust 投影恢复，审批、文件结果均为 null。
+- `run.start` 以会话和 `clientRequestId` 去重。编号非空且不超过 128 字节。先查原请求，再检查应用是否忙。正文相同返回原运行与状态，不新增消息。正文不同返回 `BAD_REQUEST`。发送回执丢失时，用户手动重试同一份草稿复用编号。`run.cancel` 同时绑定会话和运行编号，停止期间仍占用全局运行槽。
+- `run.subscribe` 传入 `sessionId, afterRevision, channel`。每个会话独立保留最近 128 个事件，交接订阅与补发缺口串行执行，超出范围返回 `RESYNC_REQUIRED`。重新同步时丢弃旧订阅回调。运行期间定期核对版本，覆盖最后一个事件丢失且没有后续事件的情形。
+- 首个 `run.changed` 带标题和已接受的用户消息。后续状态包含 `runId, state, reason, stopRequested, attempt`。消息按运行、角色和消息编号定位。模拟重试在两段增量之间发生，`message.final` 直接替换相同编号的内容。中断只允许用户主动重新发送。
+
 ### 界面事件与审批
 
 事件为 `{revision, sessionId, runId?, type, data}`。每个会话独立递增。订阅快照之后的增量，先丢弃重复版本，出现缺口后暂缓应用并重新取快照。Rust 合并文本增量时先合并再分配版本，避免人为造出缺口。界面刷新不可重发 `run.start`。
@@ -33,7 +56,7 @@
 |---|---|
 | `run.changed` | state、reason、stopRequested、可选重试进度 |
 | `text.delta` / `message.final` | messageId、delta 或完整 text。最终值覆盖同一消息的草稿 |
-| `tool.changed` | toolCallId、name、相对路径、状态、结果码、可选 operationId |
+| `tool.changed` | runId、toolCallId、name、path、status、resultCode、elapsedMs、entryCount、truncated。后续写操作可加 operationId |
 | `approval.requested` | approvalId、toolCallId、workspaceId、path、diff、expiresAt |
 | `approval.closed` | approvalId、reason，取 approved、rejected、expired、cancelled、conflict、superseded 之一 |
 | `file.reconciled` | operationId、path、fileOutcome、checkedAt |
@@ -62,6 +85,40 @@
 - 每个方向从 seq=1 独立递增。发送序列化，接收循环不可等待整次 `prompt()` 或工具批准。控制消息优先于尚未编号的文本批次。子进程日志进入限量、脱敏的 stderr，禁止将原始异常或环境变量直接转发给界面。
 - 未知版本、重复 JSON 键、结构错误、发送方向错误、身份不匹配或序号缺口均终止本次管道，撤销未决审批并标记中断。旧 epoch 的迟到帧隔离丢弃。相同序号且字节一致的已处理帧可丢弃，不重做动作。协议 v1 不支持在旧管道上续传。
 - 握手 10 秒未完成则显示启动超时。正常关闭最多等待 3 秒。取消按 R12 执行。无文本输出不等于进程已死，等待审批、模型排队和网络重试分别显示状态。
+
+### T02 离线运行约定
+
+- 开发构建使用构建时确定的 Node 绝对路径及应用源码树内固定的 `packages/pi-worker/dist/mock.js`。发布构建只查找应用资源内的运行时和入口，随包分发由 T10 验收。没有相应资源时启动失败。两者都不从项目目录搜索可执行文件、继承预加载脚本或转发子进程原始错误。
+- 仅开放 `new`、`read`、`mock` 和 `fixture-v1` 组合。此处的 `sdkVersion` 是模拟握手基线，模拟入口不加载 SDK。读工具名用于校验集合，实际请求一律由 Rust 返回 `DENIED`，停止后新请求返回 `CANCELLED`。没有目录授权、模型连接和持久化。
+- 普通文本产生多段增量和一条最终消息。固定输入 `/wait` 等待取消，`/retry` 模拟尚未稳定的早期结束、重试和最终完成。两者仅用于离线演示，不是 v1 新消息。畸形帧和故障注入只在测试进程中产生。
+- 双向帧队列都有界。相邻的相同帧可去重，已退役进程的 epoch 不进入当前序列。进度积压时暂停取帧，预留停止和终态的位置。恢复消费后继续处理，停止请求仍可受理。持续满队列达到 1 秒时回收进程并标记中断。不会自动重发文本。退役进程的回执不会使下次运行完成。
+
+### T06 SDK 绑定
+
+| 提供商 | 模型 | 固定入口 | 范围 |
+| --- | --- | --- | --- |
+| mock | fixture-v1 | dist/mock.js | 仅开发构建，T02 的重试与停止样例 |
+| mock | sdk-fixture | dist/sdk.js | 仅开发构建，Pi SDK 消费内存 SSE 响应 |
+| ollama | qwen3-8b:latest | dist/sdk.js | 手动选择的本机模型，限回环接口，无外部凭据 |
+| openai | gpt-5-mini、gpt-4.1-mini | dist/sdk.js | 用户手动配置并授权，限直连 `https://api.openai.com/v1/responses` |
+
+入口相对于受信的 `packages/pi-worker`。清空环境后只传必要系统变量、私有 home、私有 agentDir、逻辑 cwd 和关闭模型发现的标志。在线启动额外传入专用凭据变量，适配器在导入 SDK 前删除变量，只向内存模型运行时设置所选提供商的凭据。命令行、v1 帧、会话快照和错误中都不含该凭据。
+
+SDK 使用空的资源加载器、内存设置和由适配器装载的 Pi 会话树。拒绝模型回退，校验 SDK 实际提供商、模型和 `getActiveToolNames()`。不展开斜杠命令、技能和模板。剔除系统提示中的路径和环境段落。流式增量和最终消息由同一订阅产生，收到 `agent_settled` 且有有效回复才完成。工具仅向 Rust 请求，模拟或无目录授权时拒绝。错误用固定原因码分类，界面只展示受控提示。参见[合成在线协议样例](contracts/examples/09-provider.jsonl)和[非法帧](contracts/examples/invalid-frames.jsonl)。
+
+### T06 只读工具
+
+- [只读样例](contracts/examples/12-workspace-read.jsonl)沿用 v1。启动时固定工作区、目录身份和权限。Rust 在每次访问时重新核验，按名称稳定排序，过滤后保留前 200 项。最多同时执行四个请求，每个运行允许 32 个未决调用，最多 1024 个不同调用编号。超出协议资源上限时中断，绝不放宽检查。停止后废弃排队和在途内容，逐项返回 CANCELLED。
+- 回执按运行、调用编号和名称匹配。读取令牌只到适配器，当前只读工具不向 Pi 传递令牌。列表和正文可能留在 Pi 树中。页面没有文件访问命令，也不接收原始工具回执。
+- 工具状态包括 `running / completed / failed / cancelled / interrupted`。完成时 resultCode 为 OK，错误使用受控码。路径不合法或权限拒绝时 path 为空。elapsedMs 含排队时间，entryCount 和 truncated 只用于成功的列表。历史记录按运行与调用编号合并，从 Rust 索引取回。Pi 历史消息与运行编号没有直接关联，重启后工具列在独立的历史区。
+
+### 本机 Ollama 绑定
+
+v1 的 `session.open` 与 `session.ready` 允许 `provider=ollama`，模型固定为 `qwen3-8b:latest`。入口地址、API 密钥和任意模型标签不能由页面或会话帧指定。参见[合成本机样例](contracts/examples/11-local-qwen.jsonl)。切换提供商新建应用会话和独立 Pi 树。恢复只读投影时不查询服务。
+
+适配器使用 Pi 的 `openai-completions` 接口。每次提交推理前仅向 `http://127.0.0.1:11434/api/show` 发送模型标签，核验本机来源、Qwen3 系列、对话及工具能力。核验通过后向同地址的 `/v1/chat/completions` 提交当前分支上下文，消费 SSE 文本增量。请求不附带鉴权头、Cookie、项目路径或开发者配置，禁止跟随重定向。停止信号同时约束模型查询和流式请求。服务不可达返回 NETWORK，模型缺失或能力不匹配返回 MODEL_UNAVAILABLE，远程标记或无法确认的配置返回 CONFIG_ERROR。
+
+本次沿用 SQLite v1 和 Pi 树格式。遇到当前构建不认识的提供商或模型时保留私有记录，从可用会话和分页中排除该项，不自动替换为其他模型。
 
 ### B2　消息字段
 
@@ -94,7 +151,18 @@
 5. 取消时 Rust 可先送出 `run.cancel` 再传失败回执。Pi 适配层必须能在等待工具时处理取消。若在停止与确认之间新到达工具请求，Rust 立即返回 CANCELLED。停止完成后不再生成或审批。写入临界区按 R08 处理。
 6. 模型推断结果、JS 异常和命令文本不能直接作为数据库状态。写入以 Rust 实际核验为准。应用只在确认任务和工具都终结时释放运行槽。
 
+### 本机历史的只读握手
+
+Rust 通过启动环境传入私有树路径、Pi 编号和工作区编号，WebView 不能指定。已有树用 `intent=resume`，新树使用 Rust 分配的 Pi 编号。适配器核验头部版本、编号、工作目录、首条绑定记录中的应用会话、工作区及提供商，并检查分支父子关系。只投影当前分支，按顺序发送最多 100 条不重复的 `history.item`，超限时在 ready 标记截断。历史消息不关联活动运行。
+
+[只读恢复样例](contracts/examples/10-inspect.jsonl)在 ready 后直接关闭，进程未获凭据，拒绝运行与保存。显式续聊先完成同一握手，再发送新提示。界面不会把握手时重读的消息追加到已有快照。缺失或不匹配的历史返回 SESSION_UNAVAILABLE，写入失败返回 IO_ERROR。
+
 ## C　数据约束
+
+T05 在数据目录锁内打开 `history/index.sqlite3`。空库通过 [v1 迁移](crates/store/src/v1.sql) 建立工作区、会话、运行及文件操作核对字段。在线发送授权仅在内存中。T06 在启动事务中应用[只读扩展](crates/store/src/readonly.sql)。workspace_access 按工作区和目录身份标识显式授权，旧记录无此权限。tool_calls 保存工具元数据。重启将运行中的工具标为 interrupted，清除会话级联删除工具记录。T08 扩充文件操作证据。Rust 在发送用户消息前持久化请求编号和 SHA-256 摘要。重启时将遗留非终态运行标为 interrupted。Pi 在成功结束一轮后将整棵树写入 `history/pi/<sessionId>.pending` 并刷新，再替换对应 JSONL。SQLite 与会话树分开提交，缺少最终回执时不推断任务成功。
+
+清除先提交 deleting 标记，再移除编号对应的私有文件，最后在事务内删除索引及已核对的关联记录。重启检查标记并继续清除。项目目录、系统密钥、其他会话和待核对记录均不在清除范围。
+
 
 本表是逻辑数据模型，后续迁移可以改变物理表名。模型上下文由 [Pi 会话树](https://docs.pi.dev/latest/session-format)管理。
 
@@ -104,7 +172,7 @@
 | consents | workspaceId、provider、disclosureVersion、decision、updatedAt | 三个前置字段联合唯一，通知版本变化需再确认 |
 | sessions | sessionId、workspaceId、piSessionId、provider、model、mode、revision、updatedAt | piSessionId 在私有目录内唯一。创建期间可暂空 |
 | runs | runId、sessionId、clientRequestId、inputDigest、epoch、state、stopRequested、errorCode、时间戳 | sessionId 与 clientRequestId 联合唯一。相同编号不同摘要返回 BAD_REQUEST |
-| tool_calls | runId、toolCallId、name、argsDigest、relativePath、status、resultCode、operationId | 前两个字段联合唯一，无明文文件内容 |
+| tool_calls | runId、toolCallId、name、argsDigest、relativePath、status、resultCode、elapsedMs、entryCount、truncated | 前两个字段联合唯一，无明文文件内容 |
 | approvals | approvalId、runId、toolCallId、windowId、targetIdentity、beforeHash、afterHash、expiresAt、decision、decidedAt | 只能从 pending 转到一个最终决定，正文只存内存 |
 | file_ops | operationId、approvalId、relativePath、beforeIdentity、stagedIdentity、beforeHash、afterHash、phase、tempName、checkedAt | 同一审批最多一条操作，记录意图后必须能从磁盘独立核对 |
 | audit_events | eventId、sessionId、runId、revision、type、reasonCode、at | 只存必要的元数据，禁存凭据、原始异常或文件正文 |

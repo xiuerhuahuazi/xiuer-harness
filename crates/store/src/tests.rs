@@ -1,0 +1,249 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const A: &str = "00000000000000000000000000000001";
+const B: &str = "00000000000000000000000000000002";
+struct Sandbox(PathBuf);
+impl Sandbox {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "xiuer-store-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("project")).unwrap();
+        Self(dir)
+    }
+    fn open(&self) -> Index {
+        Index::open(&self.0).unwrap()
+    }
+    fn seed(&self) -> Index {
+        let index = self.open();
+        let root = self.0.join("project");
+        assert_eq!(index.remember("w", &root, "project").unwrap(), "w");
+        assert_eq!(index.remember("other", &root, "project").unwrap(), "w");
+        for id in [A, B] {
+            index.create(id, "w", id, "mock", "fixture-v1").unwrap();
+            fs::write(index.tree(id).unwrap(), id).unwrap();
+        }
+        index
+            .begin(A, "run", "request", "epoch", "private-sentinel", 1)
+            .unwrap();
+        index
+    }
+}
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn fresh_migration_reopen_and_interruption_preserve_identity_and_idempotency() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    assert_eq!(index.can_clear(A), Err(Error::Review));
+    index.update(A, "run", "cancelling", true, None, 3).unwrap();
+    assert!(
+        index
+            .begin(A, "duplicate", "request", "epoch", "private-sentinel", 8)
+            .is_err()
+    );
+    drop(index);
+    let index = dir.open();
+    assert_eq!(index.sessions().unwrap().len(), 2);
+    let run = index
+        .replay(A, "request", "private-sentinel")
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.id, "run");
+    assert!(run.stopped);
+    assert_eq!(run.state, "interrupted");
+    assert_eq!(run.error.as_deref(), Some("RESTART"));
+    assert!(matches!(
+        index.replay(A, "request", "changed"),
+        Err(Error::Unsafe)
+    ));
+    assert_eq!(
+        index
+            .sessions()
+            .unwrap()
+            .iter()
+            .find(|s| s.id == A)
+            .unwrap()
+            .revision,
+        4
+    );
+    let file = index.root.join("index.sqlite3");
+    drop(index);
+    assert!(
+        !fs::read(file)
+            .unwrap()
+            .windows(b"private-sentinel".len())
+            .any(|v| v == b"private-sentinel")
+    );
+    let index = dir.open();
+    assert_eq!(
+        index
+            .sessions()
+            .unwrap()
+            .iter()
+            .find(|s| s.id == A)
+            .unwrap()
+            .revision,
+        4
+    );
+    assert_eq!(index.workspaces().unwrap().len(), 1);
+}
+
+#[test]
+fn unknown_and_unversioned_databases_are_preserved() {
+    for version in [0, 2] {
+        let dir = Sandbox::new();
+        let path = dir.0.join("history");
+        fs::create_dir(&path).unwrap();
+        let file = path.join("index.sqlite3");
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(&format!("CREATE TABLE keep(value TEXT); INSERT INTO keep VALUES('keep'); PRAGMA user_version={version};")).unwrap();
+        drop(db);
+        let original = fs::read(&file).unwrap();
+        assert!(matches!(Index::open(&dir.0), Err(Error::Schema)));
+        assert_eq!(fs::read(file).unwrap(), original);
+    }
+}
+
+#[test]
+fn a09_review_barrier_survives_restart_and_is_rechecked_at_deletion() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    index.update(A, "run", "completed", false, None, 4).unwrap();
+    let tree = index.tree(A).unwrap();
+    index.can_clear(A).unwrap();
+    index
+        .connection()
+        .unwrap()
+        .execute("INSERT INTO file_ops VALUES ('op','run','intent',NULL)", [])
+        .unwrap();
+    assert_eq!(index.clear(A), Err(Error::Review));
+    drop(index);
+    let index = dir.open();
+    for (phase, time) in [
+        ("intent", None),
+        ("needs_review", Some("checked")),
+        ("verified", None),
+        ("unknown", Some("checked")),
+    ] {
+        index
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE file_ops SET phase=?,checked_at=?",
+                params![phase, time],
+            )
+            .unwrap();
+        assert_eq!(index.can_clear(A), Err(Error::Review));
+        assert_eq!(index.clear(A), Err(Error::Review));
+        assert_eq!(fs::read_to_string(&tree).unwrap(), A);
+        assert_eq!(index.sessions().unwrap().len(), 2);
+    }
+    index
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE file_ops SET phase='verified',checked_at='checked'",
+            [],
+        )
+        .unwrap();
+    index.clear(A).unwrap();
+    assert!(!tree.exists());
+    assert_eq!(index.sessions().unwrap()[0].id, B);
+    assert_eq!(
+        index
+            .connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM file_ops", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn a09_finish_only_a_confirmed_tombstone_after_partial_deletion() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    let leaves = paths::leaves(&index.root, B).unwrap();
+    fs::write(&leaves[1], "partial").unwrap();
+    index
+        .connection()
+        .unwrap()
+        .execute("UPDATE sessions SET deleting=1 WHERE id=?", [B])
+        .unwrap();
+    fs::remove_file(&leaves[0]).unwrap();
+    drop(index);
+    let index = dir.open();
+    assert!(!leaves[1].exists());
+    assert_eq!(index.sessions().unwrap().len(), 1);
+    assert_eq!(fs::read_to_string(index.tree(A).unwrap()).unwrap(), A);
+    assert!(matches!(index.clear("../project"), Err(Error::Unsafe)));
+    assert!(matches!(index.tree(&"Z".repeat(32)), Err(Error::Unsafe)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a09_symlinks_and_hardlinks_cannot_redirect_history_operations() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    let leaf = index.tree(B).unwrap();
+    fs::remove_file(&leaf).unwrap();
+    let target = dir.0.join("project/keep");
+    fs::write(&target, "untouched").unwrap();
+    std::os::unix::fs::symlink(&target, &leaf).unwrap();
+    assert_eq!(index.tree(B), Err(Error::Unsafe));
+    assert_eq!(index.clear(B), Err(Error::Unsafe));
+    fs::remove_file(&leaf).unwrap();
+    fs::hard_link(&target, &leaf).unwrap();
+    assert_eq!(index.clear(B), Err(Error::Unsafe));
+    assert_eq!(fs::read_to_string(target).unwrap(), "untouched");
+}
+
+#[test]
+fn upgrading_v1_preserves_ungranted_projects_and_interrupts_unfinished_tools() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    index
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TABLE tool_calls; DROP TABLE workspace_access;")
+        .unwrap();
+    drop(index);
+    let index = dir.open();
+    assert!(!index.workspaces().unwrap()[0].readable);
+    assert!(index.tools(A).unwrap().is_empty());
+    assert!(index.authorize("w", "wrong").is_err());
+    index.begin(B, "next", "next", "epoch", "text", 1).unwrap();
+    let tool = Tool {
+        run_id: "next".into(),
+        tool_call_id: "c".into(),
+        name: "workspace_read".into(),
+        path: None,
+        status: "running".into(),
+        result_code: None,
+        elapsed_ms: None,
+        entry_count: None,
+        truncated: None,
+    };
+    index.start_tool(&tool, "filtered").unwrap();
+    assert!(index.start_tool(&tool, "filtered").is_err());
+    drop(index);
+    let index = dir.open();
+    assert_eq!(index.tools(B).unwrap()[0].status, "interrupted");
+    assert_eq!(
+        index.tools(B).unwrap()[0].result_code.as_deref(),
+        Some("RESTART")
+    );
+    index.clear(B).unwrap();
+    assert!(index.tools(B).unwrap().is_empty());
+    assert_eq!(index.sessions().unwrap().len(), 1);
+}
