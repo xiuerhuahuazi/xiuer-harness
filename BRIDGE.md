@@ -4,6 +4,8 @@
 
 ## A　界面与 Rust
 
+T01 的 macOS 主窗口仅向本地页面开放 Tauri 的 `core:window:allow-start-dragging` 和 `core:window:allow-internal-toggle-maximize`，用于顶部拖动和双击缩放。其 `connect-src` 仅允许 `ipc://localhost`。Windows 不开放这两项能力。窗口操作不进入下表的业务接口和适配层管道，也不改变工作区授权。
+
 表中名称为逻辑接口。前端绑定应通过生成或共享类型保持字段一致。成功统一返回 `{ok:true,data}`，失败返回 `{ok:false,error:{code,message,retryable}}`。所有编号均为不透明字符串，持久时间用 UTC RFC 3339，展示时转换为本地时区。Rust 从调用上下文读取窗口身份，不接受表单自报的窗口身份。
 
 | 命令 | 业务入参 | 成功数据与约束 |

@@ -33,15 +33,16 @@ export function Modal({ title, side, children, close }: {
   );
 }
 
-export function Details({ project, session, close, stop }: {
+export function Details({ project, session, close, stop, dragRegion }: {
   project: string;
   session: Session;
   close: () => void;
   stop?: () => void;
+  dragRegion?: "deep";
 }) {
   return (
     <aside className="details" aria-label="会话详情">
-      <div className="panel-heading">
+      <div className="panel-heading" data-tauri-drag-region={dragRegion}>
         <h2>会话详情</h2>
         <button className="icon-button" aria-label="关闭详情" onClick={close}><Icon name="close" /></button>
       </div>

@@ -10,17 +10,22 @@ type NavigationProps = SessionsProps & Pick<Workbench, "create" | "playing"> & {
   settings: () => void;
   collapse: () => void;
   modifier: string;
+  dragRegion?: "deep";
 };
 
 export function Navigation({
-  projects, sessions, selected, playing, select, create, search, settings, collapse, modifier,
+  projects, sessions, selected, playing, select, create, search, settings, collapse, modifier, dragRegion,
 }: NavigationProps) {
   return (
     <nav className="navigation" aria-label="项目与会话">
-      <div className="brand">
-        <img src="/mark.svg" alt="" width="30" height="30" />
-        <strong>Xiuer</strong>
-        <span>Harness</span>
+      <div className="brand" data-tauri-drag-region={dragRegion}>
+        {!dragRegion && (
+          <>
+            <img src="/mark.svg" alt="" width="30" height="30" />
+            <strong>Xiuer</strong>
+            <span>Harness</span>
+          </>
+        )}
         <button className="icon-button" aria-label="收起侧栏" title="收起侧栏" onClick={collapse}>
           <Icon name="leftPanel" />
         </button>

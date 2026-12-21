@@ -16,7 +16,11 @@ function useMedia(query: string) {
   return matches;
 }
 
-export function App({ workbench }: { workbench: Workbench }) {
+export function App({ workbench, platform, tauri }: {
+  workbench: Workbench;
+  platform: string;
+  tauri: boolean;
+}) {
   const { projects, sessions, session, playing, suggestions, edit, submit, stop } = workbench;
   const project = projects.find(item => item.id === session.projectId)!;
 
@@ -28,7 +32,10 @@ export function App({ workbench }: { workbench: Workbench }) {
   const drawer = useMedia("(max-width: 1059px)");
   const systemDark = useMedia("(prefers-color-scheme: dark)");
   const dark = appearance === "system" ? systemDark : appearance === "dark";
-  const modifier = typeof window !== "undefined" && /Mac/.test(navigator.platform) ? "⌘" : "Ctrl";
+  const mac = platform.startsWith("Mac");
+  const modifier = mac ? "⌘" : "Ctrl";
+  // Tauri's deep drag regions skip interactive descendants, including icons inside buttons.
+  const dragRegion = mac && tauri ? "deep" : undefined;
   const close = () => setModal(null);
 
   useEffect(() => {
@@ -55,13 +62,13 @@ export function App({ workbench }: { workbench: Workbench }) {
 
   const navigation = (
     <Navigation projects={projects} sessions={sessions} selected={session} playing={playing}
-      select={select} modifier={modifier}
+      select={select} modifier={modifier} dragRegion={dragRegion}
       create={projectId => { workbench.create(projectId); close(); }}
       search={() => setModal("search")} settings={() => setModal("settings")}
       collapse={() => modal === "navigation" ? close() : setCollapsed(true)} />
   );
   const panel = (
-    <Details session={session} project={project.name} close={() => setDetails(false)}
+    <Details session={session} project={project.name} close={() => setDetails(false)} dragRegion={dragRegion}
       stop={drawer && playing === session.id ? stop : undefined} />
   );
 
@@ -69,7 +76,7 @@ export function App({ workbench }: { workbench: Workbench }) {
     <div className="app" data-theme={dark ? "dark" : "light"}>
       {!compact && !collapsed && navigation}
       <main>
-        <header className="top-bar">
+        <header className="top-bar" data-tauri-drag-region={dragRegion}>
           {(compact || collapsed) && (
             <button className="icon-button" aria-label="展开侧栏" title="展开侧栏"
               onClick={() => compact ? setModal("navigation") : setCollapsed(false)}>

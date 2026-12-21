@@ -14,11 +14,23 @@
         "minWidth": 600,
         "minHeight": 500,
         "center": true,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 16, "y": 28 },
         "dragDropEnabled": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'; connect-src 'none'; img-src 'self' data:",
+      "csp": {
+        "default-src": "'self'",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "frame-src": "'none'",
+        "form-action": "'none'",
+        "connect-src": "'none'",
+        "img-src": "'self' data:"
+      },
       "capabilities": []
     }
   },

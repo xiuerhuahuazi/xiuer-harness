@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { App } from "../src/App";
@@ -8,16 +9,63 @@ import {
 } from "../src/preview";
 import { draftError, filterSessions, isSubmitKey } from "../src/workbench";
 
-function Screen({ state = initialPreview }: { state?: Preview }) {
+function Screen({ state = initialPreview, platform = "Win32", tauri = true }: {
+  state?: Preview;
+  platform?: string;
+  tauri?: boolean;
+}) {
   const source = usePreview();
-  return <App workbench={{ ...source, session: currentSession(state), sessions: state.sessions }} />;
+  return <App platform={platform} tauri={tauri}
+    workbench={{ ...source, session: currentSession(state), sessions: state.sessions }} />;
 }
 
 function apply(state: Preview, ...actions: Action[]) {
   return actions.reduce(previewReducer, state);
 }
 
-test("the workbench discloses local simulation and exposes no remote or native action", () => {
+test("only native macOS replaces the brand with a draggable title bar", () => {
+  const native = renderToStaticMarkup(<Screen platform="MacIntel" />);
+  assert.match(native, /class="brand" data-tauri-drag-region="deep"/);
+  assert.match(native, /class="top-bar" data-tauri-drag-region="deep"/);
+  assert.match(native, /aria-label="收起侧栏"/);
+  assert.doesNotMatch(native, /<strong>Xiuer<\/strong>|<button [^>]*data-tauri-drag-region/);
+
+  const windows = renderToStaticMarkup(<Screen />);
+  const browser = renderToStaticMarkup(<Screen platform="MacIntel" tauri={false} />);
+  for (const html of [windows, browser]) {
+    assert.match(html, /<strong>Xiuer<\/strong>/);
+    assert.doesNotMatch(html, /data-tauri-drag-region/);
+  }
+  assert.match(windows, /Ctrl K/);
+  assert.match(browser, /⌘ K/);
+});
+
+test("macOS keeps native controls and grants only local main-window drag and zoom", () => {
+  function config(file: string) {
+    return JSON.parse(readFileSync(new URL(`../../src-tauri/${file}`, import.meta.url), "utf8")).app;
+  }
+  const base = config("tauri.conf.json");
+  const mac = config("tauri.macos.conf.json");
+  const [main] = base.windows;
+  assert.equal(main.label, "main");
+  assert.equal(main.decorations, true);
+  assert.equal(main.titleBarStyle, "Overlay");
+  assert.equal(main.hiddenTitle, true);
+  assert.deepEqual(base.security.capabilities, []);
+  assert.equal(base.security.csp["connect-src"], "'none'");
+  assert.deepEqual(mac.security.csp, { "connect-src": "ipc://localhost" });
+  const [capability] = mac.security.capabilities;
+  assert.equal(mac.security.capabilities.length, 1);
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.equal(capability.webviews, undefined);
+  assert.equal(capability.remote, undefined);
+  assert.deepEqual(capability.permissions, [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+  ]);
+});
+
+test("the workbench discloses local simulation and exposes no remote or workspace action", () => {
   const html = renderToStaticMarkup(<Screen />);
   assert.match(html, /本机预览/);
   assert.match(html, /示例项目/);

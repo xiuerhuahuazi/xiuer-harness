@@ -284,3 +284,14 @@ dd { overflow-wrap: anywhere; text-align: right; }
   .suggestions { gap: 5px; }
   .suggestions button { font-size: 12px; padding: 0 8px; }
 }
+
+/* The native macOS controls stay at the window's top left, even with the sidebar closed. */
+[data-tauri-drag-region] {
+  height: 52px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.brand[data-tauri-drag-region] { margin: 0 -14px 8px; padding-right: 15px; }
+.brand[data-tauri-drag-region],
+main:first-child .top-bar[data-tauri-drag-region] { padding-left: 96px; }
+.details .panel-heading[data-tauri-drag-region] { margin-inline: -22px; padding-inline: 22px; }
