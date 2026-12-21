@@ -11,7 +11,7 @@
 | 安装 | `npm ci --ignore-scripts --no-audit --no-fund` 按锁安装两个工作区，Cargo 命令使用 `--locked` |
 | 界面和适配器 | `npm run typecheck`、`npm test` 通过。验证离线提示、输入边界、草稿和会话归属、模拟中止、SDK 版本和主机帧方向，不创建真实会话 |
 | 生成资源 | `npm run build` 从本地 SVG 生成图标，生成 `apps/desktop/ui/dist/index.html` 和 `packages/pi-worker/dist/index.js`。Tauri 编译依赖这些界面资源 |
-| Rust | `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace` 通过。核对默认只读模式和两种工具集合 |
+| Rust | `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace` 通过。核对默认只读模式和两种工具集合。Windows 测试还会启动独立 WebView2 窗口，点击顶栏按钮并核对实际窗口状态 |
 | 原生构建 | `cargo build --locked --workspace --release` 在 Windows 生成 `target/release/xiuer-desktop.exe`，在 macOS 生成 `target/release/xiuer-desktop` |
 | Mac 本机应用 | 使用锁定的 Tauri CLI 打包 `target/release/bundle/macos/xiuer-harness.app`，由 `codesign` 临时签名并严格校验。无需开发者证书，不做分发、公证或上传 |
 
@@ -27,7 +27,8 @@ Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 �
 2. 在一个项目中输入草稿，用另一个项目的「＋」新建会话。按 Ctrl+K 或 ⌘K 搜索原草稿并返回，内容应保持独立。
 3. 选择建议任务，确认候选字不会发送，Shift+Enter 换行，Enter 发送。播放时切到其他会话，编辑草稿后返回，回复只出现在原会话。停止后可再次发送。
 4. 缩到 600 × 500，侧栏与详情应能分别打开和关闭，详情抽屉保留停止入口。重新启动后恢复初始示例。
-5. 在 macOS 切换深浅外观、收放侧栏并打开窄屏抽屉。确认顶部没有单独的浅色条或重复标题，原生三键与顶行居中对齐，不遮挡侧栏开关和项目路径。拖动空白处移动窗口，双击路径放大再还原。点击侧栏和详情按钮不应拖动窗口。检查最小化、恢复、全屏切换和关闭。Windows 应保留系统标题栏，工作台左上角不预留三键空间。
+5. 两端切换深浅外观、收放侧栏并打开窄屏抽屉。确认顶部没有独立标题条或重复标题。拖动顶行空白处移动窗口，双击路径放大再还原。点击侧栏和详情按钮不应拖动窗口。macOS 左上角原生三键与顶行对齐，检查最小化、恢复、全屏切换和关闭。
+6. Windows 右上角依次检查最小化、最大化、还原和关闭。用系统快捷键改变最大化状态后核对图标与提示。检查关闭窗口的悬停效果和键盘焦点，拖动边缘调整大小。打开详情、搜索和设置，确认窗口按钮位置不变且可操作，关闭面板时应用仍在运行。
 
 T01 只验证输入和显示。A03 的提交编号、A04 的快照恢复、A05 的实际取消依赖 T02–T03。A26 另验干净系统的安装和升级。
 

@@ -3,6 +3,7 @@ import { Conversation } from "./Conversation";
 import { Icon } from "./Icon";
 import { Navigation, Search } from "./Navigation";
 import { Details, Modal, Settings, type Appearance } from "./Panels";
+import { WindowControls, type DesktopWindow } from "./WindowControls";
 import type { Workbench } from "./workbench";
 
 function useMedia(query: string) {
@@ -16,10 +17,10 @@ function useMedia(query: string) {
   return matches;
 }
 
-export function App({ workbench, platform, tauri }: {
+export function App({ workbench, platform, desktopWindow }: {
   workbench: Workbench;
   platform: string;
-  tauri: boolean;
+  desktopWindow?: DesktopWindow;
 }) {
   const { projects, sessions, session, playing, suggestions, edit, submit, stop } = workbench;
   const project = projects.find(item => item.id === session.projectId)!;
@@ -34,8 +35,11 @@ export function App({ workbench, platform, tauri }: {
   const dark = appearance === "system" ? systemDark : appearance === "dark";
   const mac = platform.startsWith("Mac");
   const modifier = mac ? "⌘" : "Ctrl";
+  const titlebar = desktopWindow && (mac ? "macos" : platform.startsWith("Win") ? "windows" : undefined);
+  const controls = desktopWindow && titlebar === "windows" && <WindowControls target={desktopWindow} />;
+  const modalOpen = modal !== null || (drawer && details);
   // Tauri's deep drag regions skip interactive descendants, including icons inside buttons.
-  const dragRegion = mac && tauri ? "deep" : undefined;
+  const dragRegion = titlebar ? "deep" : undefined;
   const close = () => setModal(null);
 
   useEffect(() => {
@@ -62,18 +66,19 @@ export function App({ workbench, platform, tauri }: {
 
   const navigation = (
     <Navigation projects={projects} sessions={sessions} selected={session} playing={playing}
-      select={select} modifier={modifier} dragRegion={dragRegion}
+      select={select} modifier={modifier} titlebar={titlebar}
       create={projectId => { workbench.create(projectId); close(); }}
       search={() => setModal("search")} settings={() => setModal("settings")}
       collapse={() => modal === "navigation" ? close() : setCollapsed(true)} />
   );
   const panel = (
-    <Details session={session} project={project.name} close={() => setDetails(false)} dragRegion={dragRegion}
+    <Details session={session} project={project.name} close={() => setDetails(false)}
+      dragRegion={mac ? dragRegion : undefined}
       stop={drawer && playing === session.id ? stop : undefined} />
   );
 
   return (
-    <div className="app" data-theme={dark ? "dark" : "light"}>
+    <div className="app" data-theme={dark ? "dark" : "light"} data-titlebar={titlebar}>
       {!compact && !collapsed && navigation}
       <main>
         <header className="top-bar" data-tauri-drag-region={dragRegion}>
@@ -96,23 +101,29 @@ export function App({ workbench, platform, tauri }: {
             aria-expanded={details} onClick={() => setDetails(!details)}>
             <Icon name="rightPanel" size={19} />
           </button>
+          {!modalOpen && controls}
         </header>
-        <Conversation key={session.id} session={session} playing={playing} suggestions={suggestions}
-          edit={edit} submit={submit} stop={stop} resume={() => playing && select(playing)}
-          details={() => setDetails(true)} />
-        <footer>仅使用示例数据，刷新或退出后清空会话</footer>
+        <div className="session-view">
+          <Conversation key={session.id} session={session} playing={playing} suggestions={suggestions}
+            edit={edit} submit={submit} stop={stop} resume={() => playing && select(playing)}
+            details={() => setDetails(true)} />
+          <footer>仅使用示例数据，刷新或退出后清空会话</footer>
+        </div>
+        {details && !drawer && panel}
       </main>
-      {details && (!drawer || !modal) && (drawer
-        ? <Modal side="right" title="会话详情" close={() => setDetails(false)}>{panel}</Modal>
-        : panel)}
-      {compact && modal === "navigation" && <Modal key="nav" side="left" title="项目与会话" close={close}>{navigation}</Modal>}
+      {details && drawer && !modal && (
+        <Modal side="right" title="会话详情" close={() => setDetails(false)} controls={controls}>{panel}</Modal>
+      )}
+      {compact && modal === "navigation" && (
+        <Modal key="nav" side="left" title="项目与会话" close={close} controls={controls}>{navigation}</Modal>
+      )}
       {modal === "search" && (
-        <Modal key="search" title="搜索会话" close={close}>
+        <Modal key="search" title="搜索会话" close={close} controls={controls}>
           <Search projects={projects} sessions={sessions} select={select} />
         </Modal>
       )}
       {modal === "settings" && (
-        <Modal key="settings" title="设置" close={close}>
+        <Modal key="settings" title="设置" close={close} controls={controls}>
           <Settings appearance={appearance} change={setAppearance} modifier={modifier} />
         </Modal>
       )}

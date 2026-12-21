@@ -9,13 +9,18 @@ import {
 } from "../src/preview";
 import { draftError, filterSessions, isSubmitKey } from "../src/workbench";
 
+const desktopWindow = {
+  minimize: async () => {}, toggleMaximize: async () => {}, close: async () => {},
+  isMaximized: async () => false,
+};
+
 function Screen({ state = initialPreview, platform = "Win32", tauri = true }: {
   state?: Preview;
   platform?: string;
   tauri?: boolean;
 }) {
   const source = usePreview();
-  return <App platform={platform} tauri={tauri}
+  return <App platform={platform} desktopWindow={tauri ? desktopWindow : undefined}
     workbench={{ ...source, session: currentSession(state), sessions: state.sessions }} />;
 }
 
@@ -23,29 +28,50 @@ function apply(state: Preview, ...actions: Action[]) {
   return actions.reduce(previewReducer, state);
 }
 
-test("only native macOS replaces the brand with a draggable title bar", () => {
+test("native macOS leaves room for system controls and browsers keep the brand without a title bar", () => {
   const native = renderToStaticMarkup(<Screen platform="MacIntel" />);
   assert.match(native, /class="brand" data-tauri-drag-region="deep"/);
   assert.match(native, /class="top-bar" data-tauri-drag-region="deep"/);
   assert.match(native, /aria-label="收起侧栏"/);
-  assert.doesNotMatch(native, /<strong>Xiuer<\/strong>|<button [^>]*data-tauri-drag-region/);
+  assert.doesNotMatch(native, /<strong>Xiuer<\/strong>|window-controls|<button [^>]*data-tauri-drag-region/);
 
-  const windows = renderToStaticMarkup(<Screen />);
+  const windows = renderToStaticMarkup(<Screen tauri={false} />);
   const browser = renderToStaticMarkup(<Screen platform="MacIntel" tauri={false} />);
   for (const html of [windows, browser]) {
     assert.match(html, /<strong>Xiuer<\/strong>/);
-    assert.doesNotMatch(html, /data-tauri-drag-region/);
+    assert.doesNotMatch(html, /data-tauri-drag-region|window-controls/);
   }
   assert.match(windows, /Ctrl K/);
   assert.match(browser, /⌘ K/);
 });
 
+test("Windows exposes one ordered set of caption buttons outside the drag targets", () => {
+  const html = renderToStaticMarkup(<Screen />);
+  assert.match(html, /data-titlebar="windows"/);
+  assert.match(html, /class="top-bar" data-tauri-drag-region="deep"/);
+  assert.match(html, /<strong>Xiuer<\/strong>/);
+  assert.equal(html.match(/class="window-controls"/g)?.length, 1);
+  assert.match(html, /aria-label="窗口控制" data-tauri-drag-region="false".*aria-label="最小化".*aria-label="最大化".*aria-label="关闭窗口"/);
+  assert.doesNotMatch(html, /<button [^>]*data-tauri-drag-region/);
+});
+
+function config(file: string) {
+  return JSON.parse(readFileSync(new URL(`../../src-tauri/${file}`, import.meta.url), "utf8")).app;
+}
+
+function checkWindowAccess(file: string, ipc: string, actions: string[]) {
+  const { security } = config(file);
+  assert.deepEqual(security.csp, { "connect-src": ipc });
+  const [capability] = security.capabilities;
+  assert.equal(security.capabilities.length, 1);
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.equal(capability.webviews, undefined);
+  assert.equal(capability.remote, undefined);
+  assert.deepEqual(capability.permissions, actions.map(action => "core:window:allow-" + action));
+}
+
 test("macOS keeps native controls and grants only local main-window drag and zoom", () => {
-  function config(file: string) {
-    return JSON.parse(readFileSync(new URL(`../../src-tauri/${file}`, import.meta.url), "utf8")).app;
-  }
   const base = config("tauri.conf.json");
-  const mac = config("tauri.macos.conf.json");
   const [main] = base.windows;
   assert.equal(main.label, "main");
   assert.equal(main.decorations, true);
@@ -53,15 +79,21 @@ test("macOS keeps native controls and grants only local main-window drag and zoo
   assert.equal(main.hiddenTitle, true);
   assert.deepEqual(base.security.capabilities, []);
   assert.equal(base.security.csp["connect-src"], "'none'");
-  assert.deepEqual(mac.security.csp, { "connect-src": "ipc://localhost" });
-  const [capability] = mac.security.capabilities;
-  assert.equal(mac.security.capabilities.length, 1);
-  assert.deepEqual(capability.windows, ["main"]);
-  assert.equal(capability.webviews, undefined);
-  assert.equal(capability.remote, undefined);
-  assert.deepEqual(capability.permissions, [
-    "core:window:allow-start-dragging",
-    "core:window:allow-internal-toggle-maximize",
+  checkWindowAccess("tauri.macos.conf.json", "ipc://localhost", ["start-dragging", "internal-toggle-maximize"]);
+});
+
+test("Windows replaces the native caption while retaining shared window limits and local-only access", () => {
+  // Tauri replaces the entire windows array in a platform override.
+  const [base] = config("tauri.conf.json").windows;
+  const { windows } = config("tauri.windows.conf.json");
+  assert.equal(windows.length, 1);
+  for (const key of ["label", "title", "width", "height", "minWidth", "minHeight", "center", "dragDropEnabled"]) {
+    assert.equal(windows[0][key], base[key], key);
+  }
+  assert.equal(windows[0].decorations, false);
+  assert.equal(windows[0].resizable, true);
+  checkWindowAccess("tauri.windows.conf.json", "http://ipc.localhost", [
+    "start-dragging", "internal-toggle-maximize", "minimize", "is-maximized", "toggle-maximize", "close",
   ]);
 });
 

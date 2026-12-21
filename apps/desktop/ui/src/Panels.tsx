@@ -4,10 +4,11 @@ import type { Session } from "./workbench";
 
 export type Appearance = "system" | "light" | "dark";
 
-export function Modal({ title, side, children, close }: {
+export function Modal({ title, side, children, close, controls }: {
   title: string;
   side?: "left" | "right";
   children: ReactNode;
+  controls?: ReactNode;
   close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -29,6 +30,8 @@ export function Modal({ title, side, children, close }: {
           {children}
         </div>
       )}
+      {/* showModal makes everything outside the dialog inert, including the title bar. */}
+      {controls && <div className="dialog-caption" data-tauri-drag-region="deep">{controls}</div>}
     </dialog>
   );
 }

@@ -1,13 +1,15 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { usePreview } from "./preview";
 import "./styles.css";
 
-const tauri = "isTauri" in window && window.isTauri === true;
+const desktopWindow = isTauri() ? getCurrentWindow() : undefined;
 
 function Desktop() {
   const workbench = usePreview();
-  return <App workbench={workbench} platform={navigator.platform} tauri={tauri} />;
+  return <App workbench={workbench} platform={navigator.platform} desktopWindow={desktopWindow} />;
 }
 
 const container = document.getElementById("root");

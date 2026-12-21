@@ -10,18 +10,18 @@ type NavigationProps = SessionsProps & Pick<Workbench, "create" | "playing"> & {
   settings: () => void;
   collapse: () => void;
   modifier: string;
-  dragRegion?: "deep";
+  titlebar?: "macos" | "windows";
 };
 
 export function Navigation({
-  projects, sessions, selected, playing, select, create, search, settings, collapse, modifier, dragRegion,
+  projects, sessions, selected, playing, select, create, search, settings, collapse, modifier, titlebar,
 }: NavigationProps) {
   return (
     <nav className="navigation" aria-label="项目与会话">
-      <div className="brand" data-tauri-drag-region={dragRegion}>
-        {!dragRegion && (
+      <div className="brand" data-tauri-drag-region={titlebar ? "deep" : undefined}>
+        {titlebar !== "macos" && (
           <>
-            <img src="/mark.svg" alt="" width="30" height="30" />
+            <img src="/mark.svg" alt="" width="30" height="30" draggable={false} />
             <strong>Xiuer</strong>
             <span>Harness</span>
           </>
