@@ -1,0 +1,13 @@
+[package]
+name = "xiuer-store"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+sha2 = "=0.11.3"
+time = { version = "=0.3.55", features = ["formatting"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }

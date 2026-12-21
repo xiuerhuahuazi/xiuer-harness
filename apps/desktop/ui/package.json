@@ -4,10 +4,11 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/app.test.tsx",
+    "test": "tsx --test test/app.test.tsx test/local.test.tsx",
     "build": "vite build"
   },
   "dependencies": {
+    "@tauri-apps/api": "2.13.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

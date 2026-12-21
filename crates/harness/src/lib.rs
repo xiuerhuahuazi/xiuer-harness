@@ -1,5 +1,14 @@
 //! Engine-independent workspace permissions. New sessions always start read-only.
 
+mod protocol;
+pub mod provider;
+mod runtime;
+pub mod sessions;
+mod transport;
+mod wire;
+
+pub use runtime::{Event, Fault, Outcome, Run, Runtime};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AccessMode {
     #[default]

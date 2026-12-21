@@ -21,6 +21,7 @@ function Test-ExampleSequence([array]$Frames, [bool]$ExpectedDrop) {
     $reads = @{}
     $buffers = @{}
     $finals = @{}
+    $history = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $writeCount = 0
     $outcome = ''
     $callResult = ''
@@ -42,6 +43,7 @@ function Test-ExampleSequence([array]$Frames, [bool]$ExpectedDrop) {
             }
             'history.item' {
                 Assert-Contract ($phase -eq 'opening' -and $first.body.intent -eq 'resume') 'invalid history'
+                Assert-Contract ($history.Count -lt 100 -and $history.Add($b.messageId)) 'duplicate or excess history'
             }
             'session.ready' {
                 Assert-Contract ($phase -eq 'opening') 'ready order'
@@ -49,7 +51,9 @@ function Test-ExampleSequence([array]$Frames, [bool]$ExpectedDrop) {
                 Assert-Contract (-not (Compare-Object -ReferenceObject $offered -DifferenceObject $b.activeTools -CaseSensitive)) 'tool set mismatch'
                 if ($first.body.intent -eq 'resume') {
                     Assert-Contract ($first.body.piSessionId -ceq $b.piSessionId) 'wrong history'
+                    Assert-Contract ($history.Count -gt 0) 'missing history'
                 }
+                Assert-Contract (-not $b.historyTruncated -or $history.Count -eq 100) 'invalid truncation'
                 $phase = 'ready'
             }
             'run.start' {
@@ -117,7 +121,11 @@ function Test-ExampleSequence([array]$Frames, [bool]$ExpectedDrop) {
                 $phase='settled'
             }
             'session.close' {
-                Assert-Contract ($phase -eq 'settled') 'close before settle'
+                if ($phase -eq 'ready' -and $first.body.intent -eq 'resume') {
+                    $outcome = 'inspected'
+                } else {
+                    Assert-Contract ($phase -eq 'settled') 'close before settle'
+                }
                 $phase='closing'
             }
             'session.closed' {
@@ -139,8 +147,8 @@ function Test-ExampleSequence([array]$Frames, [bool]$ExpectedDrop) {
     Assert-Contract ($phase -in @('closed','fatal')) 'incomplete trace'
     return "$outcome/$callResult"
 }
-$expected=@('completed/VERIFIED','cancelled/CANCELLED','completed/CONFLICT','completed/DENIED','interrupted/pending','completed/','fatal/','failed/')
-$traces=@(Get-ChildItem -LiteralPath $examples -Filter '0*.jsonl' -File | Sort-Object Name)
+$expected=@('completed/VERIFIED','cancelled/CANCELLED','completed/CONFLICT','completed/DENIED','interrupted/pending','completed/','fatal/','failed/','completed/','inspected/','completed/')
+$traces=@(Get-ChildItem -LiteralPath $examples -Filter '*.jsonl' -File | Where-Object Name -Match '^[0-9]{2}-' | Sort-Object Name)
 Assert-Contract ($traces.Count -eq $expected.Count) 'fixture inventory'
 $seen=@{}
 $valid=0
@@ -165,10 +173,11 @@ foreach ($line in (Get-Content -LiteralPath (Join-Path $examples 'invalid-frames
     Assert-Contract (-not (Test-Json -Json $line -Schema $schema -ErrorAction SilentlyContinue)) 'bad frame accepted'
     $invalid++
 }
-Assert-Contract ($valid -eq 85 -and $invalid -eq 12) 'fixture count'
-$mutations=@('sequence gap or duplicate','cross-session frame','tool set mismatch','unknown read token','late grant','unmatched tool result')
+Assert-Contract ($valid -eq 109 -and $invalid -eq 17) 'fixture count'
+$mutations=@('sequence gap or duplicate','cross-session frame','tool set mismatch','unknown read token','late grant','unmatched tool result','runtime mismatch','wrong history','duplicate or excess history','invalid truncation')
 foreach ($check in $mutations) {
-    $f=@(Get-Content -LiteralPath $traces[0].FullName -Encoding utf8 | ForEach-Object {ConvertFrom-Json -InputObject $_ -AsHashtable})
+    $fixture = if ($check -in @('wrong history','duplicate or excess history','invalid truncation')) { 9 } else { 0 }
+    $f=@(Get-Content -LiteralPath $traces[$fixture].FullName -Encoding utf8 | ForEach-Object {ConvertFrom-Json -InputObject $_ -AsHashtable})
     switch ($check) {
         'sequence gap or duplicate' { $f[3].seq=44 }
         'cross-session frame' { $f[4].epoch='obsolete' }
@@ -183,6 +192,10 @@ foreach ($check in $mutations) {
             $f=@($f[0..6]) + @($cancel) + @($f[7..13])
         }
         'unmatched tool result' { $f[7].body.toolCallId='t1' }
+        'runtime mismatch' { $f[1].body.model='sdk-fixture' }
+        'wrong history' { $f[3].body.piSessionId='unrelated' }
+        'duplicate or excess history' { $f[2].body.messageId=$f[1].body.messageId }
+        'invalid truncation' { $f[3].body.historyTruncated=$true }
     }
     $reason=''
     try { $null=Test-ExampleSequence $f $false } catch { $reason=$_.Exception.Message }
