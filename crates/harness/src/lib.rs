@@ -4,7 +4,9 @@ mod protocol;
 pub mod provider;
 mod runtime;
 pub mod sessions;
+mod tools;
 mod transport;
+pub use xiuer_workspace::selection;
 mod wire;
 
 pub use runtime::{Event, Fault, Outcome, Run, Runtime};

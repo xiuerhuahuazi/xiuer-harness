@@ -207,3 +207,43 @@ fn a09_symlinks_and_hardlinks_cannot_redirect_history_operations() {
     assert_eq!(index.clear(B), Err(Error::Unsafe));
     assert_eq!(fs::read_to_string(target).unwrap(), "untouched");
 }
+
+#[test]
+fn upgrading_v1_preserves_ungranted_projects_and_interrupts_unfinished_tools() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    index
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TABLE tool_calls; DROP TABLE workspace_access;")
+        .unwrap();
+    drop(index);
+    let index = dir.open();
+    assert!(!index.workspaces().unwrap()[0].readable);
+    assert!(index.tools(A).unwrap().is_empty());
+    assert!(index.authorize("w", "wrong").is_err());
+    index.begin(B, "next", "next", "epoch", "text", 1).unwrap();
+    let tool = Tool {
+        run_id: "next".into(),
+        tool_call_id: "c".into(),
+        name: "workspace_read".into(),
+        path: None,
+        status: "running".into(),
+        result_code: None,
+        elapsed_ms: None,
+        entry_count: None,
+        truncated: None,
+    };
+    index.start_tool(&tool, "filtered").unwrap();
+    assert!(index.start_tool(&tool, "filtered").is_err());
+    drop(index);
+    let index = dir.open();
+    assert_eq!(index.tools(B).unwrap()[0].status, "interrupted");
+    assert_eq!(
+        index.tools(B).unwrap()[0].result_code.as_deref(),
+        Some("RESTART")
+    );
+    index.clear(B).unwrap();
+    assert!(index.tools(B).unwrap().is_empty());
+    assert_eq!(index.sessions().unwrap().len(), 1);
+}

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { matchesBridgeV1 } from "./index.js";
+import type { ToolReply } from "./provider.js";
 import { hostFrames } from "./wire.js";
 
 // Remove the one-use launch variable before the SDK or any provider module loads.
@@ -13,7 +14,8 @@ let tree: ReturnType<typeof import("./history.js").openTree>;
 let identity: { epoch: string; sessionId: string };
 let session: Awaited<ReturnType<typeof import("./provider.js").openProvider>>;
 let active: { id: string; abort: AbortController } | undefined;
-const pending = new Map<string, { name: string; reject: (error: Error) => void }>();
+const pending = new Map<string, { name: string; resolve: (value: ToolReply) => void; reject: (error: Error) => void }>();
+let drained: (() => void) | undefined;
 let seq = 1;
 
 function fail(): never {
@@ -26,12 +28,12 @@ function send(kind: string, body: object, runId?: string) {
   process.stdout.write(JSON.stringify(frame) + "\n");
 }
 
-function requestTool(name: string, path: string): Promise<never> {
+function requestTool(name: string, path: string): Promise<ToolReply> {
   if (!active || active.abort.signal.aborted) throw new Error("CANCELLED");
   const toolCallId = randomUUID();
   const runId = active.id;
-  return new Promise((_resolve, reject) => {
-    pending.set(toolCallId, { name, reject });
+  return new Promise((resolve, reject) => {
+    pending.set(toolCallId, { name, resolve, reject });
     send("tool.request", { toolCallId, name, args: { path } }, runId);
   });
 }
@@ -66,7 +68,12 @@ async function main() {
         active = { id: runId, abort: new AbortController() };
         send("run.started", {}, runId);
         void session.run(body.text, active.abort.signal, (kind, body) => send(kind, body, runId))
-          .then(result => {
+          .then(async result => {
+            // An aborted SDK can settle before the host's cancellation receipts arrive.
+            if (pending.size && active?.abort.signal.aborted) {
+              await new Promise<void>(resolve => { drained = resolve; });
+              drained = undefined;
+            }
             if (pending.size) fail();
             active = undefined;
             if (result.outcome === "completed" && tree) {
@@ -81,9 +88,17 @@ async function main() {
         const id = body.toolCallId;
         if (!active || runId !== active.id || typeof id !== "string") fail();
         const call = pending.get(id);
-        if (!call || call.name !== body.name || body.ok !== false) fail();
+        if (!call || call.name !== body.name) fail();
         pending.delete(id);
-        call.reject(new Error(active.abort.signal.aborted ? "CANCELLED" : "DENIED"));
+        if (!pending.size) drained?.();
+        if (active.abort.signal.aborted || !body.ok) {
+          const code = (body.error as { code: string } | undefined)?.code;
+          call.reject(new Error(active.abort.signal.aborted ? "CANCELLED" : code));
+        } else {
+          // The bridge validated this result. Never put the run-bound token into Pi history.
+          const { readToken: _token, ...data } = body.result as Record<string, unknown>;
+          call.resolve({ content: [{ type: "text", text: JSON.stringify(data) }], details: null });
+        }
         break;
       }
       case "run.cancel":

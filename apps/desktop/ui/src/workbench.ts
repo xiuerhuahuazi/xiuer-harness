@@ -1,4 +1,15 @@
-export type Project = { id: string; name: string; path?: string };
+export type Project = { id: string; name: string; path?: string; readable?: boolean };
+export type ToolCall = {
+  runId: string;
+  toolCallId: string;
+  name: "workspace_list" | "workspace_read";
+  path: string | null;
+  status: "running" | "completed" | "cancelled" | "failed" | "interrupted";
+  resultCode: string | null;
+  elapsedMs: number | null;
+  entryCount: number | null;
+  truncated: boolean | null;
+};
 export type Selection = { provider: "mock" | "openai" | "ollama"; model: string };
 export type Providers = {
   models: Selection[]; defaultModel: Selection; configured: boolean | null;
@@ -38,6 +49,7 @@ export type Session = {
   projectId: string;
   title: string;
   messages: Message[];
+  tools?: ToolCall[];
   draft: string;
 };
 

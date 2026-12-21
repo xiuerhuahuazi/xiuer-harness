@@ -14,6 +14,15 @@ use xiuer_harness::{
     sessions::{Index, Sessions},
 };
 
+// A child being launched concurrently can momentarily share a Unix descriptor.
+// Release the lock explicitly after the last host or history reader has finished.
+struct InstanceLock(File);
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct DesktopRuntime {
     // Drop order matters: join the supervisor and reap the worker before unlocking.
     pub harness: Arc<Runtime>,
@@ -22,7 +31,7 @@ pub struct DesktopRuntime {
     vault: vault::Vault,
     projects: Vec<desktop::Project>,
     available: bool,
-    lock: Arc<File>,
+    lock: Arc<InstanceLock>,
 }
 
 impl DesktopRuntime {
@@ -76,7 +85,7 @@ impl DesktopRuntime {
             vault: vault::Vault::Disabled,
             projects,
             available,
-            lock: Arc::new(lock),
+            lock: Arc::new(InstanceLock(lock)),
         })
     }
 }
@@ -98,4 +107,26 @@ fn installation(resources: &Path) -> (PathBuf, PathBuf) {
         resources.join("runtime").join(node),
         resources.to_path_buf(),
     )
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn history_lock_ends_with_its_last_owner_even_during_child_launch() {
+    let data = std::env::temp_dir().join(format!("xiuer-fd-lock-{}", std::process::id()));
+    fs::create_dir(&data).unwrap();
+    let host = DesktopRuntime::open(&data, &data).unwrap();
+    let reader = host.lock.clone();
+    // Model a temporary duplicate between fork and exec without forking the test harness.
+    let duplicate = reader.0.try_clone().unwrap();
+    drop(host);
+    assert!(
+        matches!(DesktopRuntime::open(&data,&data),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+    );
+    drop(reader);
+    let reopened = DesktopRuntime::open(&data, &data);
+    drop(duplicate);
+    let ok = reopened.is_ok();
+    drop(reopened);
+    fs::remove_dir_all(data).unwrap();
+    assert!(ok, "a duplicate descriptor retained the history lock");
 }

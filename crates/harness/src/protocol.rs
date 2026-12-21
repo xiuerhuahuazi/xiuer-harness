@@ -23,7 +23,7 @@ pub enum Effect {
     Ignore,
     Ready,
     Progress(Event),
-    Reply(Value),
+    Tool(Value),
     Done(Outcome),
     Closed,
 }
@@ -44,7 +44,8 @@ pub struct Bridge {
     last: Vec<u8>,
     partial: HashSet<String>,
     finished: HashSet<String>,
-    denied: HashMap<String, Value>,
+    calls: HashMap<String, Value>,
+    pending: HashSet<String>,
 }
 
 impl Bridge {
@@ -65,7 +66,8 @@ impl Bridge {
             last: Vec::new(),
             partial: HashSet::new(),
             finished: HashSet::new(),
-            denied: HashMap::new(),
+            calls: HashMap::new(),
+            pending: HashSet::new(),
         })
     }
 
@@ -225,8 +227,11 @@ impl Bridge {
                     }))
                 }
             }
-            (Phase::Running, "tool.request") => self.deny_tool(b),
+            (Phase::Running, "tool.request") => self.request_tool(b),
             (Phase::Starting | Phase::Running, "run.settled") => {
+                if !self.pending.is_empty() {
+                    return Err(Fault::Protocol);
+                }
                 let outcome = match (self.stopping, b["outcome"].as_str()) {
                     (true, Some("cancelled")) => Outcome::Cancelled,
                     (false, Some("failed")) => {
@@ -245,7 +250,7 @@ impl Bridge {
                     _ => return Err(Fault::Protocol),
                 };
                 self.finished.extend(self.partial.drain());
-                self.denied.clear();
+                self.calls.clear();
                 self.phase = Phase::Idle;
                 self.run = None;
                 Ok(Effect::Done(outcome))
@@ -255,8 +260,7 @@ impl Bridge {
         }
     }
 
-    // No file tools are implemented or authorized in T02, even when the adapter advertises them.
-    fn deny_tool(&mut self, b: &Value) -> Result<Effect, Fault> {
+    fn request_tool(&mut self, b: &Value) -> Result<Effect, Fault> {
         let call = b["toolCallId"].as_str().unwrap();
         if !AccessMode::Read
             .tools()
@@ -264,18 +268,27 @@ impl Bridge {
         {
             return Err(Fault::ToolsetMismatch);
         }
-        if let Some(previous) = self.denied.get(call) {
+        if let Some(previous) = self.calls.get(call) {
             return if b == previous {
                 Ok(Effect::Ignore)
             } else {
                 Err(Fault::Protocol)
             };
         }
-        self.denied.insert(call.into(), b.clone());
-        let code = if self.stopping { "CANCELLED" } else { "DENIED" };
-        Ok(Effect::Reply(self.frame("tool.result", json!({
-            "toolCallId":call, "name":b["name"], "ok":false, "error":{"code":code,"message":"工具未执行"}
-        }))))
+        if self.calls.len() >= 1024 || self.pending.len() >= crate::tools::QUEUE_LIMIT {
+            return Err(Fault::Protocol);
+        }
+        self.calls.insert(call.into(), b.clone());
+        self.pending.insert(call.into());
+        Ok(Effect::Tool(b.clone()))
+    }
+
+    pub fn result(&mut self, body: Value) -> Result<Value, Fault> {
+        let call = body["toolCallId"].as_str().ok_or(Fault::Protocol)?;
+        if !self.pending.remove(call) || self.calls[call]["name"] != body["name"] {
+            return Err(Fault::Protocol);
+        }
+        Ok(self.frame("tool.result", body))
     }
 }
 
@@ -364,6 +377,37 @@ mod tests {
         assert!(matches!(
             bridge.accept(serde_json::to_vec(&reply).unwrap(), &retired),
             Err(Fault::Protocol)
+        ));
+    }
+
+    #[test]
+    fn requests_are_idempotent_within_one_run_and_must_finish_before_settlement() {
+        let mut bridge = Bridge::new("s", crate::provider::QWEN).unwrap();
+        bridge.phase = Phase::Running;
+        bridge.run = Some("r".into());
+        let mut request =
+            json!({"toolCallId":"t","name":"workspace_read","args":{"path":"doc.txt"}});
+        assert!(matches!(bridge.request_tool(&request), Ok(Effect::Tool(_))));
+        assert!(matches!(bridge.request_tool(&request), Ok(Effect::Ignore)));
+        let early = json!({"v":1,"from":"pi","epoch":bridge.epoch,"seq":1,"sessionId":"s","runId":"r",
+            "kind":"run.settled","body":{"outcome":"completed"}});
+        assert!(matches!(
+            bridge.accept(serde_json::to_vec(&early).unwrap(), &HashSet::new()),
+            Err(Fault::Protocol)
+        ));
+        let receipt = json!({"toolCallId":"t","name":"workspace_read","ok":false,"error":{"code":"DENIED","message":"test"}});
+        assert_eq!(bridge.result(receipt.clone()).unwrap()["body"], receipt);
+        assert!(matches!(bridge.request_tool(&request), Ok(Effect::Ignore)));
+        assert_eq!(bridge.result(receipt), Err(Fault::Protocol));
+        request["args"]["path"] = json!("other");
+        assert!(matches!(
+            bridge.request_tool(&request),
+            Err(Fault::Protocol)
+        ));
+        request["name"] = json!("workspace_patch");
+        assert!(matches!(
+            bridge.request_tool(&request),
+            Err(Fault::ToolsetMismatch)
         ));
     }
 

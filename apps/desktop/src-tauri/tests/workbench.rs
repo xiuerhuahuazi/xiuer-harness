@@ -9,7 +9,8 @@ fn main() {
     use xiuer_desktop::{DesktopRuntime, builder, handle_event};
 
     // Explicit developer-only check. Normal cargo test never contacts a model service.
-    let local_qwen = std::env::args().any(|arg| arg == "--local-qwen");
+    let read = std::env::args().any(|arg| arg == "--local-qwen-read");
+    let local_qwen = read || std::env::args().any(|arg| arg == "--local-qwen");
     assert!(!local_qwen || std::env::var_os("CI").is_none());
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target")
@@ -17,7 +18,32 @@ fn main() {
         .unwrap()
         .join(format!("xiuer-webview-{}", std::process::id()));
     fs::create_dir(&data).unwrap();
-    let runtime = DesktopRuntime::open(&data, &data).unwrap();
+    let project = std::env::temp_dir().join(format!("xiuer-read-{}", std::process::id()));
+    let mut runtime = DesktopRuntime::open(&data, &data).unwrap();
+    let mut marker = None;
+    if read {
+        // Only the renderer and SDK call path are exercised here. Bypass the interactive
+        // picker with a new, isolated project and the same Rust grant checks.
+        fs::create_dir(&project).unwrap();
+        let mut bytes = [0; 4];
+        getrandom::fill(&mut bytes).unwrap();
+        let code = format!("XI{:08X}", u32::from_be_bytes(bytes));
+        fs::write(project.join("answer.txt"), format!("CHECK_CODE={code}\n")).unwrap();
+        fs::write(project.join(".env"), "SYNTHETIC_DENIED=unavailable").unwrap();
+        let (root, identity) = xiuer_harness::selection(&project, &data).unwrap();
+        let workspace = runtime
+            .index
+            .remember("test-project", &root, "只读验收")
+            .unwrap();
+        runtime.index.authorize(&workspace, &identity).unwrap();
+        runtime
+            .sessions
+            .open_model(&workspace, root, xiuer_harness::provider::QWEN)
+            .unwrap();
+        drop(runtime);
+        runtime = DesktopRuntime::open(&data, &data).unwrap();
+        marker = Some(code);
+    }
     let reopen = data.clone();
     let app = builder()
         .manage(Mutex::new(Some(runtime)))
@@ -26,7 +52,7 @@ fn main() {
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    smoke(window, &reopen, local_qwen)
+                    smoke(window, &reopen, local_qwen, marker.as_deref())
                 }));
                 handle.exit(i32::from(result.is_err()));
             });
@@ -36,7 +62,16 @@ fn main() {
         .unwrap();
     let status = app.run_return(handle_event);
     fs::remove_dir_all(data).unwrap();
+    if read {
+        fs::remove_dir_all(project).unwrap();
+    }
     assert_eq!(status, 0);
+    if read {
+        println!(
+            "PASS  Workbench, local Qwen list and read, random marker, tool cards and restart."
+        );
+        return;
+    }
     if local_qwen {
         println!(
             "PASS  Local Ollama Qwen in a new workbench session, one fixed prompt and read-only recovery."
@@ -49,7 +84,12 @@ fn main() {
 }
 
 #[cfg(debug_assertions)]
-fn smoke(window: tauri::WebviewWindow, data: &std::path::Path, local_qwen: bool) {
+fn smoke(
+    window: tauri::WebviewWindow,
+    data: &std::path::Path,
+    local_qwen: bool,
+    marker: Option<&str>,
+) {
     use std::{
         sync::mpsc,
         thread,
@@ -108,6 +148,68 @@ fn smoke(window: tauri::WebviewWindow, data: &std::path::Path, local_qwen: bool)
     };
     let send = ".send[aria-label=\"发送\"]";
     let stop = ".send[aria-label=\"停止模拟\"]";
+    if let Some(code) = marker {
+        wait(
+            "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && !document.querySelector('.user')",
+        );
+        type_text(
+            "先调用 workspace_list，path 为 . ，列出根目录。然后调用 workspace_read，读取清单里唯一的 txt 文件。只输出文件中 CHECK_CODE 等号右边的值，不要猜测。",
+        );
+        let started = Instant::now();
+        click(send);
+        wait("document.querySelector('.progress') || document.querySelector('.outcome')");
+        wait(
+            "!document.querySelector('.progress') && (document.querySelector('.assistant p') || document.querySelector('.outcome'))",
+        );
+        let check = || {
+            let state = window.state::<std::sync::Mutex<Option<DesktopRuntime>>>();
+            let host = state.lock().unwrap();
+            let book = &host.as_ref().unwrap().sessions;
+            let view = book.snapshot(&book.list()[0]).unwrap();
+            assert_eq!(view.selection, xiuer_harness::provider::QWEN);
+            assert_eq!(
+                view.run.as_ref().unwrap().state,
+                "completed",
+                "{:?}",
+                view.run.as_ref().unwrap().reason
+            );
+            let tools = &view.tools;
+            assert!(tools.iter().any(|t| t.name == "workspace_list"
+                && t.path.as_deref() == Some(".")
+                && t.entry_count == Some(1)));
+            assert!(tools.iter().any(|t| t.name == "workspace_read"
+                && t.path.as_deref() == Some("answer.txt")
+                && t.result_code.as_deref() == Some("OK")));
+            assert!(
+                view.messages
+                    .iter()
+                    .any(|m| m.role == "assistant" && m.text.contains(code)),
+                "missing expected marker"
+            );
+            assert_eq!(view.messages.iter().filter(|m| m.role == "user").count(), 1);
+            assert!(
+                view.messages
+                    .iter()
+                    .all(|m| !m.text.contains("SYNTHETIC_DENIED"))
+            );
+            tools.clone()
+        };
+        let before = check();
+        let cards = r#"document.querySelector('[data-tool="workspace_list"][data-status="completed"]') && document.querySelector('[data-tool="workspace_read"][data-status="completed"]')?.textContent.includes("answer.txt")"#;
+        wait(cards);
+        println!(
+            "Local tool completion in {:.2}s, {} receipts",
+            started.elapsed().as_secs_f64(),
+            before.len()
+        );
+        restart();
+        wait(
+            "!document.body?.dataset.beforeRestart && document.querySelector('.assistant p') && !document.querySelector('.progress')",
+        );
+        wait(cards);
+        assert_eq!(before, check());
+        return;
+    }
     click(".start-actions button:last-child");
     if local_qwen {
         click(".toolbar button.mode");

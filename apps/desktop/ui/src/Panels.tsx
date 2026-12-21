@@ -1,3 +1,4 @@
+import { ToolCards } from "./ToolCards";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { modelLabel, runLabel, type Session, type Workbench } from "./workbench";
@@ -36,9 +37,10 @@ export function Modal({ title, side, children, close, controls }: {
   );
 }
 
-export function Details({ project, session, close, stop, dragRegion, path, local, clear, clearDisabled }: {
+export function Details({ readable, project, session, close, stop, dragRegion, path, local, clear, clearDisabled }: {
   project: string;
   path?: string;
+  readable?: boolean;
   local?: boolean;
   session: Session;
   close: () => void;
@@ -56,7 +58,7 @@ export function Details({ project, session, close, stop, dragRegion, path, local
       </div>
       {stop && <button className="nav-action new" onClick={stop}><Icon name="stop" />停止任务</button>}
       <dl>
-        <div><dt>{local ? "临时项目" : "示例项目"}</dt><dd>{project}</dd></div>
+        <div><dt>{local ? "本机项目" : "示例项目"}</dt><dd>{project}</dd></div>
         {path && <div className="directory"><dt>项目路径</dt><dd>{path}</dd></div>}
         <div><dt>会话</dt><dd>{session.title}</dd></div>
         <div><dt>消息</dt><dd>{session.messages.length} 条</dd></div>
@@ -66,12 +68,16 @@ export function Details({ project, session, close, stop, dragRegion, path, local
         <div><dt>工作区权限</dt><dd>默认只读</dd></div>
         <div><dt>{local ? "模型" : "引擎适配器"}</dt><dd>{local ? modelLabel(session.selection) : "未启动"}</dd></div>
         {local && <div><dt>任务状态</dt><dd>{runLabel(session.run, session.selection?.provider)}</dd></div>}
-        <div><dt>文件工具</dt><dd>未开放</dd></div>
+        <div><dt>文件工具</dt><dd>{session.workspaceAvailable === false ? "目录不可用" : readable ? "列目录、读文本" : "未授权"}</dd></div>
       </dl>
-      <p>{online ? "已选择 OpenAI API。授权后发送对话可能产生费用，当前未开放文件读取。"
+      <p>{online ? "已选择 OpenAI API。确认发送后，对话和读取结果可能发送至 OpenAI 并产生费用。"
         : session.selection?.provider === "ollama" ? "当前会话通过本机 Ollama 运行。首次加载模型可能需要一些时间。"
-        : local ? "临时目录只用于标识项目。模拟进程不读取项目文件，也不会连接在线模型。"
+        : local ? "模拟进程不读取项目文件，也不会连接在线模型。"
         : "当前为离线预览。项目和回复均为示例，未打开本机目录，也不会向模型发送内容。"}</p>
+      {!!session.tools?.length && <>
+        <h3>工具记录 · {session.tools.length}</h3>
+        <ToolCards tools={session.tools.slice().reverse()} />
+      </>}
       {clear && <div className="clear-section">
         <button className="clear-history" onClick={clear} disabled={clearDisabled}>清除本机会话</button>
         <p>{clearDisabled ? "请等待任务或设置操作结束。" : "仅清除当前会话。系统将再次确认。"}</p>
@@ -103,7 +109,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
       {local && tab === "history" ? <section className="history-settings">
         <h3>存储位置</h3>
         <code>{local.historyPath ?? "本机历史目录不可用"}</code>
-        <p>SQLite 索引和 Pi 会话树只保存在本机。历史可能包含提示词、回复和代码片段，保留到你主动清除。</p>
+        <p>SQLite 索引和 Pi 会话树只保存在本机。历史可能包含提示词、回复、目录清单和已读文件的正文，保留到你主动清除。</p>
         <h3>恢复与清除</h3>
         <p>重启后显示当前分支最近 100 条消息。仅查看不会请求模型。草稿和发送授权在退出时清空，系统密钥仍会保留。</p>
         <p>空闲时打开右上角的会话详情，点击「清除本机会话」并在系统窗口确认。有待核对操作时无法清除。</p>
@@ -125,7 +131,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
             </div>
             {ollama && <p className="ollama-note">请在本机启动 Ollama 并准备好上方模型。发送时仅连接 127.0.0.1:11434，首次加载可能较慢。</p>}
             <p>切换提供商会新开会话，原消息和草稿留在原会话。同一提供商换模型会保留当前分支的对话。</p>
-          </> : <p>打开临时项目后即可选择模型和管理发送授权。</p>}
+          </> : <p>打开项目后即可选择模型和管理发送授权。</p>}
           {!ollama && <div className="credential-row">
             <div><strong>OpenAI API 密钥</strong>
               <small>{catalog.configured === null ? "凭据库不可用" : catalog.configured ? "已保存到本机" : "尚未配置"}</small>
@@ -138,10 +144,10 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
           {(online || local.allowed) && <div className="disclosure">
             <strong><Icon name="shield" size={16} />{local.allowed ? "已允许发送" : "发送前确认"} · OpenAI
               {online && " / " + session.selection?.model}</strong>
-            <p>此项目的提示词、历史上下文和工具读取的内容可能发送至 OpenAI，并产生费用。当前不读取项目文件。授权到退出应用为止，撤回会停止本项目正在进行的在线请求。</p>
+            <p>此项目的提示词、历史上下文和工具读取的内容可能发送至 OpenAI，并产生费用。文件名过滤无法识别正文中的所有秘密。授权到退出应用为止，撤回会停止本项目正在进行的在线请求。</p>
             {local.allowed
               ? <button disabled={local.updating} onClick={() => local.consent(false)}>撤回本项目授权</button>
-              : <button disabled={locked || !catalog.configured || catalog.disclosureVersion !== "openai-v1"}
+              : <button disabled={locked || !catalog.configured || catalog.disclosureVersion !== "openai-v2"}
                   onClick={() => local.consent(true)}>允许本项目发送至 OpenAI</button>}
           </div>}
           {playing && <p>任务运行期间无法更换模型或密钥。</p>}

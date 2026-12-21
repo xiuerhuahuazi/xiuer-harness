@@ -32,6 +32,7 @@ pub(super) struct Project {
     workspace_id: String,
     name: String,
     display_path: String,
+    readable: bool,
     mode: &'static str,
 }
 
@@ -39,6 +40,7 @@ impl From<Workspace> for Project {
     fn from(row: Workspace) -> Self {
         Self {
             workspace_id: row.id,
+            readable: row.readable,
             name: row.name,
             display_path: row.root.to_string_lossy().into_owned(),
             mode: "read",
@@ -133,7 +135,7 @@ fn response(result: Result<Value, Error>) -> Value {
         ),
         Err(Error::Workspace) => failure(
             "WORKSPACE_UNAVAILABLE",
-            "项目位置或身份已变化，请重新选择临时项目。",
+            "项目位置或身份已变化，请重新打开项目文件夹。",
             false,
         ),
         Err(Error::Review) => failure(
@@ -165,25 +167,50 @@ fn response(result: Result<Value, Error>) -> Value {
     }
 }
 
-// Keep all shell paths local. Only the OS picker and the fixed temporary root can supply a path.
-fn temporary_directory(path: &Path) -> Option<std::path::PathBuf> {
-    let resolved = path.canonicalize().ok()?;
-    if !resolved.is_dir() {
-        return None;
-    }
-    let system = env::temp_dir().canonicalize().ok()?;
-    if resolved.starts_with(&system) {
-        return Some(resolved);
-    }
-    #[cfg(target_os = "macos")]
-    if resolved.starts_with("/private/tmp") {
-        return Some(resolved);
-    }
-    None
+// The UI cannot submit a path. Resolve the native selection before asking for consent.
+async fn pick(window: &WebviewWindow) -> Result<Option<(std::path::PathBuf, String)>, Error> {
+    let Some(folder) = AsyncFileDialog::new()
+        .set_parent(window)
+        .set_title("选择只读项目文件夹")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    let data = {
+        let state = window.state::<Host>();
+        let guard = state.lock().unwrap();
+        guard
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .index
+            .root()
+            .parent()
+            .ok_or(Error::Database)?
+            .to_owned()
+    };
+    let (path, id) =
+        xiuer_harness::selection(folder.path(), &data).map_err(|_| Error::Workspace)?;
+    let display = path.to_str().ok_or(Error::BadRequest)?;
+    let allow = "允许只读";
+    let explanation = format!(
+        "{}\n\n发送任务后，所选模型可列出目录、读取文本，不能修改文件。\
+         文件名过滤无法识别普通文本中的所有秘密。读取结果可能保存在本机会话历史中。\
+         \n\n应用会记住这个文件夹的只读授权。使用在线模型还需单独允许发送。",
+        display.trim_start_matches(r"\\?\")
+    );
+    let answer = AsyncMessageDialog::new()
+        .set_parent(window)
+        .set_title("允许模型只读访问这个项目？")
+        .set_description(explanation)
+        .set_buttons(MessageButtons::OkCancelCustom("取消".into(), allow.into()))
+        .show()
+        .await;
+    Ok((answer == MessageDialogResult::Custom(allow.into())).then_some((path, id)))
 }
 
 impl DesktopRuntime {
-    fn remember(&mut self, path: &Path) -> Result<Value, Error> {
+    fn remember(&mut self, path: &Path, grant: Option<&str>) -> Result<Value, Error> {
         let display = path.to_str().ok_or(Error::BadRequest)?;
         // Windows canonical paths carry the extended-length prefix. Show the ordinary local path.
         let display = display.strip_prefix(r"\\?\").unwrap_or(display);
@@ -210,10 +237,16 @@ impl DesktopRuntime {
                 Path::new(display),
                 name,
             )?,
+            readable: grant.is_some(),
             name: name.to_owned(),
             display_path: display.to_owned(),
             mode: "read",
         };
+        if let Some(identity) = grant {
+            self.index
+                .authorize(&project.workspace_id, identity)
+                .map_err(|_| Error::Workspace)?;
+        }
         let result = json!(project);
         self.projects
             .retain(|p| p.workspace_id != project.workspace_id);
@@ -363,7 +396,6 @@ fn snapshot(view: Snapshot) -> Value {
     let mut data = json!(view);
     data["status"] = json!(view.run.as_ref().map_or("idle", |r| r.state));
     data["mode"] = json!("read");
-    data["tools"] = json!([]);
     data["pendingApproval"] = Value::Null;
     data["fileOutcome"] = Value::Null;
     data
@@ -510,19 +542,22 @@ async fn workbench(window: WebviewWindow, request: Value) -> Value {
         return response(configure_key(window, action).await);
     }
     let chosen = match request {
-        Request::Pick {} => {
-            let Some(folder) = AsyncFileDialog::new()
-                .set_parent(&window)
-                .set_title("选择系统临时目录内的演示文件夹")
-                .set_directory(env::temp_dir())
-                .pick_folder()
-                .await
-            else {
-                return response(Ok(Value::Null));
-            };
-            Some(folder.path().to_owned())
-        }
-        Request::Temporary {} => Some(env::temp_dir()),
+        Request::Pick {} => match pick(&window).await {
+            Ok(Some((path, id))) => Some((path, Some(id))),
+            Ok(None) => return response(Ok(Value::Null)),
+            Err(Error::Workspace) => {
+                return failure(
+                    "DENIED",
+                    "请选取独立的本机项目文件夹。系统临时目录、应用数据、链接和敏感目录无法授权。",
+                    false,
+                );
+            }
+            Err(error) => return response(Err(error)),
+        },
+        Request::Temporary {} => match env::temp_dir().canonicalize() {
+            Ok(path) => Some((path, None)),
+            Err(_) => return response(Err(Error::Workspace)),
+        },
         _ => None,
     };
     let state = window.state::<Host>();
@@ -530,15 +565,8 @@ async fn workbench(window: WebviewWindow, request: Value) -> Value {
     let Some(host) = guard.as_mut() else {
         return response(Err(Error::Unavailable));
     };
-    if let Some(path) = chosen {
-        return match temporary_directory(&path) {
-            Some(dir) => response(host.remember(&dir)),
-            None => failure(
-                "BAD_REQUEST",
-                "请选择系统临时目录中的文件夹，或直接使用临时项目。",
-                false,
-            ),
-        };
+    if let Some((path, grant)) = chosen {
+        return response(host.remember(&path, grant.as_deref()));
     }
     response(host.dispatch(&window, request))
 }
@@ -626,16 +654,19 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_accepts_a_temporary_directory_and_rejects_files_and_outside_roots() {
+    fn picker_accepts_individual_directories_but_not_files_or_the_entire_temp_root() {
         let root = env::temp_dir();
         let dir = root.join(format!("xiuer-临时 项目-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let file = dir.join("sample");
         std::fs::write(&file, b"test").unwrap();
-        assert_eq!(temporary_directory(&dir), dir.canonicalize().ok());
-        assert!(temporary_directory(&file).is_none());
-        let top = dir.ancestors().last().unwrap();
-        assert!(temporary_directory(top).is_none());
+        let data = std::env::current_dir().unwrap();
+        assert_eq!(
+            xiuer_harness::selection(&dir, &data).unwrap().0,
+            dir.canonicalize().unwrap()
+        );
+        assert!(xiuer_harness::selection(&file, &data).is_err());
+        assert!(xiuer_harness::selection(&root, &data).is_err());
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

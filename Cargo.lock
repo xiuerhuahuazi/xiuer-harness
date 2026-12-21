@@ -4317,6 +4317,7 @@ dependencies = [
  "serde",
  "serde_json",
  "xiuer-store",
+ "xiuer-workspace",
 ]
 
 [[package]]
@@ -4324,8 +4325,20 @@ name = "xiuer-store"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "serde",
  "sha2",
  "time",
+ "xiuer-workspace",
+]
+
+[[package]]
+name = "xiuer-workspace"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "libc",
+ "serde",
+ "sha2",
  "windows-sys 0.61.2",
 ]
 

@@ -65,7 +65,7 @@ impl Pipe {
             }
         }
         let (frames, incoming) = bounded(8);
-        let (outgoing, writes) = bounded::<Value>(8);
+        let (outgoing, writes) = bounded::<Value>(crate::tools::QUEUE_LIMIT + 8);
         let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

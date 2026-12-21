@@ -4,6 +4,7 @@ const paths = {
   leftPanel: "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16",
   rightPanel: "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Zm10 0v16",
   search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5",
+  file: "M6 3h8l5 5v13H5V3h1Zm8 0v6h5M8 13h8M8 17h6",
   folder: "M3 18V6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
   down: "m6 9 6 6 6-6",
   right: "m9 6 6 6-6 6",

@@ -405,3 +405,20 @@ dialog[aria-label="设置"] { width: min(476px, 92vw); }
 .clear-history:disabled { opacity: .5; }
 .history-warning, .empty-reason, .timeline .history-limit { text-align: center; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
 .history-warning { color: var(--error); }
+
+.tool-history { margin-bottom: 20px; color: var(--muted); font-size: 13px; }
+.tool-history summary { cursor: pointer; padding-block: 6px; }
+.tool-cards {
+  padding: 0; margin: 0 0 20px; border: 1px solid var(--line); border-radius: 12px;
+  list-style: none; color: var(--text); font-size: 12px; background: var(--rail);
+}
+.tool-cards li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 11px 14px; }
+.tool-cards li + li { border-top: 1px solid var(--line); }
+.tool-cards bdi { flex: 1 1 100px; min-width: 0; color: var(--ink); overflow-wrap: anywhere; user-select: text; }
+.tool-cards svg, .tool-cards time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tool-result { margin-left: auto; color: var(--muted); }
+[data-status="completed"] .tool-result, [data-status="running"] .tool-result { color: var(--accent); }
+[data-status="failed"] .tool-result { color: var(--error); }
+.details .tool-cards li { gap: 6px; padding: 10px 12px; }
+.details .tool-cards bdi { flex-basis: 100%; order: 1; }
+.details .tool-cards time { margin-left: auto; order: 2; }

@@ -1,6 +1,7 @@
 use crate::{
     protocol::{Bridge, Effect, id},
     provider::{Launch, MOCK, Model},
+    tools::{Batch, Receipt},
     transport::{Incoming, Pipe},
 };
 use crossbeam_channel::{Receiver, Sender, after, at, bounded, never, select_biased};
@@ -48,6 +49,7 @@ pub enum Outcome {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     Started,
+    Tool(xiuer_store::Tool),
     Retrying { attempt: u64, delay_ms: u64 },
     Delta { message_id: String, text: String },
     Final { message_id: String, text: String },
@@ -227,6 +229,7 @@ impl Drop for Runtime {
 }
 
 struct Job {
+    tools: Batch,
     id: String,
     pending: Option<String>,
     events: Sender<Event>,
@@ -265,6 +268,7 @@ impl Driver {
 
     fn serve(mut self, controls: Receiver<Control>, launch: impl Fn(Model) -> io::Result<Command>) {
         let offline = never();
+        let idle = never();
         let mut stalled_since = None;
         loop {
             if self.deadline.is_some_and(|time| Instant::now() >= time) {
@@ -291,6 +295,12 @@ impl Driver {
                     .unwrap_or(&offline);
                 (frames, self.deadline.map(at).unwrap_or_else(never))
             };
+            let results = self
+                .job
+                .as_ref()
+                .filter(|_| !full)
+                .map(|j| &j.tools.results)
+                .unwrap_or(&idle);
             select_biased! {
                 recv(wake) -> _ => continue,
                 recv(controls) -> command => match command {
@@ -311,6 +321,11 @@ impl Driver {
                         let _ = reply.send(matches);
                     }
                     _ => break,
+                },
+                recv(results) -> result => {
+                    if let Err(fault)=result.map_err(|_|Fault::Unavailable).and_then(|receipt|self.reply(receipt)) {
+                        self.interrupt(fault);
+                    }
                 },
                 recv(frames) -> frame => {
                     if let Err(fault) = self.receive(frame.unwrap_or(Err(Fault::WorkerLost))) {
@@ -351,6 +366,7 @@ impl Driver {
             self.retire();
         }
         let run_id = id()?;
+        let tools = Batch::new(&config, &run_id)?;
         if self.worker.is_none() {
             let mut bridge = Bridge::new(&self.session, model)?;
             let pipe = launch(model)
@@ -385,6 +401,7 @@ impl Driver {
         }
         let (tx, events) = bounded(QUEUE);
         self.job = Some(Job {
+            tools,
             id: run_id.clone(),
             pending: Some(text),
             events: tx,
@@ -432,9 +449,25 @@ impl Driver {
         } else {
             self.deadline = Some(Instant::now() + CANCEL);
             let w = self.worker.as_mut().unwrap();
+            let pending = self.job.as_mut().unwrap().tools.cancel();
             w.pipe.send(w.bridge.cancel())?;
+            for receipt in pending {
+                self.reply(receipt)?;
+            }
         }
         Ok(())
+    }
+
+    fn reply(&mut self, receipt: Receipt) -> Result<(), Fault> {
+        let job = self.job.as_mut().ok_or(Fault::Protocol)?;
+        let (tool, body) = job.tools.finish(receipt)?;
+        if let Some(tool) = tool
+            && (!job.stopping || job.events.len() < QUEUE - 1)
+        {
+            self.progress(Event::Tool(tool))?;
+        }
+        let w = self.worker.as_mut().ok_or(Fault::Protocol)?;
+        w.pipe.send(w.bridge.result(body)?)
     }
 
     fn receive(&mut self, frame: Incoming) -> Result<(), Fault> {
@@ -443,7 +476,16 @@ impl Driver {
             Effect::Ignore => (),
             Effect::Ready => self.submit()?,
             Effect::Progress(event) => self.progress(event)?,
-            Effect::Reply(frame) => w.pipe.send(frame)?,
+            Effect::Tool(body) => {
+                let job = self.job.as_mut().ok_or(Fault::Protocol)?;
+                let (tool, receipt) = job.tools.request(&job.id, body)?;
+                if let Some(tool) = tool {
+                    self.progress(Event::Tool(tool))?;
+                }
+                if let Some(receipt) = receipt {
+                    self.reply(receipt)?;
+                }
+            }
             Effect::Done(outcome) => {
                 if matches!(outcome, Outcome::Failed(_))
                     || (w.model != MOCK && matches!(outcome, Outcome::Cancelled))
@@ -459,7 +501,12 @@ impl Driver {
 
     fn finish(&mut self, outcome: Outcome) {
         self.deadline = None;
-        if let Some(job) = self.job.take() {
+        if let Some(mut job) = self.job.take() {
+            for tool in job.tools.interrupt() {
+                if job.events.len() < QUEUE - 1 {
+                    let _ = job.events.try_send(Event::Tool(tool));
+                }
+            }
             let _ = job.events.try_send(Event::Finished(outcome));
         }
     }

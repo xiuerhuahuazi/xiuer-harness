@@ -26,7 +26,7 @@ const blank: Snapshot = { ...before, revision: 0, messages: [], run: null };
 function bridge(overrides: Partial<typeof nativeBridge>): typeof nativeBridge {
   return {
     async list() { return { projects: [project], sessionIds: ["a"], activeSessionId: null, available: true, defaultModel, grants: [] }; },
-    async providers() { return { models: [defaultModel, online], defaultModel, grants: [], disclosureVersion: "openai-v1", configured: false }; },
+    async providers() { return { models: [defaultModel, online], defaultModel, grants: [], disclosureVersion: "openai-v2", configured: false }; },
     async credential() { throw new Error("unexpected credential change"); },
     async configure() { throw new Error("unexpected model change"); },
     async decide() { throw new Error("unexpected consent"); },
@@ -45,7 +45,7 @@ test("native entry is empty until Rust returns a workspace and cancellation pres
   const empty = new LocalClient(bridge({ async list() { return { projects: [], sessionIds: [], activeSessionId: null, available: true, defaultModel, grants: [] }; } }));
   await empty.restore();
   const html = renderToStaticMarkup(<App platform="MacIntel" workbench={empty.snapshot()} />);
-  assert.match(html, /打开文件夹.*最近项目.*设置.*本机模拟.*使用临时项目/);
+  assert.match(html, /打开文件夹.*最近项目.*设置.*只读访问.*使用临时项目/);
   assert.doesNotMatch(html, /示例项目|<textarea|notes-app/);
   const client = new LocalClient(bridge({}));
   await client.restore();
@@ -167,11 +167,11 @@ test("a failed run without assistant text still has a visible reason and a manua
 test("A06 switching providers isolates history and drafts, consent alone does not send", async () => {
   let grants: string[] = [];
   const starts: string[] = [];
-  const catalog = { defaultModel, models: [defaultModel, online], disclosureVersion: "openai-v1", configured: true };
+  const catalog = { defaultModel, models: [defaultModel, online], disclosureVersion: "openai-v2", configured: true };
   const client = new LocalClient(bridge({
     async providers() { return { ...catalog, grants }; },
     async decide(workspace, version, allow) {
-      assert.equal(version, "openai-v1");
+      assert.equal(version, "openai-v2");
       grants = allow ? [workspace] : [];
       return { grants };
     },
@@ -289,4 +289,30 @@ test("A06 Qwen has its own session, visible local state and no cloud credential 
   client.snapshot().select("a");
   assert.equal(client.snapshot().session.draft, "保留原草稿");
   assert.equal(client.snapshot().session.messages.length, 2);
+});
+
+test("workspace calls update one card per run, keep their result on restore and resync on an invalid transition", async () => {
+  const start: Change = { sessionId: "a", revision: 3, runId: "r", type: "tool.changed", data: {
+    runId: "r", name: "workspace_list", toolCallId: "call", status: "running", path: ".",
+    resultCode: null, entryCount: null, truncated: null, elapsedMs: null,
+  } };
+  const current = advance(before, start)!;
+  assert.equal(current.tools?.length, 1);
+  assert.equal(advance(current, start), current);
+  const done: Change = { ...start, revision: 4, data: { ...start.data, status: "completed",
+    resultCode: "OK", elapsedMs: 14, entryCount: 200, truncated: true } };
+  const result = advance(current, done)!;
+  assert.equal(result.tools?.length, 1);
+  assert.equal(advance(result, { ...start, revision: 5 }), null);
+  assert.equal(advance(before, { ...start, data: { ...start.data, runId: "other" } }), null);
+  const client = new LocalClient(bridge({ async snapshot() {
+    return { ...after, tools: [...result.tools!, { ...start.data, status: "failed", toolCallId: "denied",
+      name: "workspace_read", path: null, resultCode: "DENIED" }] };
+  } }));
+  await client.restore();
+  for (const platform of ["MacIntel", "Win32"]) {
+    const html = renderToStaticMarkup(<App platform={platform} workbench={client.snapshot()} />);
+    assert.match(html, /列出目录.*项目根目录.*200 项 · 已截断.*14 ms.*读取文件.*路径已隐藏.*访问被拒绝/);
+    assert.doesNotMatch(html, /readToken|sha256/);
+  }
 });

@@ -1075,3 +1075,91 @@ fn unavailable_provider_does_not_block_or_rebind_other_local_histories() {
     assert_eq!(host.index.sessions().unwrap().len(), 2);
     assert!(host.sessions.read(&host.harness, &unknown).is_err());
 }
+
+#[test]
+fn workspace_reads_require_grant_and_only_safe_results_reach_sdk_or_cards() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let (root, identity) = xiuer_harness::selection(&project.0, &data.0).unwrap();
+    for (file, body) in [
+        ("visible.txt", "allowed-sentinel"),
+        (".env", "forbidden-sentinel"),
+        ("binary", "forbidden-sentinel\0"),
+    ] {
+        fs::write(root.join(file), body).unwrap();
+    }
+    fs::write(root.join("large"), vec![b'x'; 131073]).unwrap();
+    let host = data.open();
+    let id = host.index.remember("workspace", &root, "fixture").unwrap();
+    let model = Model::resolve("ollama", "qwen3-8b:latest").unwrap();
+    let book = &host.sessions;
+    let first = book
+        .open_model(&id, root.clone(), model)
+        .unwrap()
+        .session_id;
+    let (runtime, _) = provider_runtime(&data, "no-access");
+    book.start(&runtime, &first, "before", "check").unwrap();
+    let view = wait_for_session(book, &first, "completed");
+    assert_eq!(view.tools[0].result_code.as_deref(), Some("DENIED"));
+    drop(runtime);
+
+    host.index.authorize(&id, &identity).unwrap();
+    let (runtime, _) = provider_runtime(&data, "workspace");
+    let session = book
+        .open_model(&id, root.clone(), model)
+        .unwrap()
+        .session_id;
+    book.start(&runtime, &session, "after", "check").unwrap();
+    let view = wait_for_session(book, &session, "completed");
+    assert_eq!(view.tools.len(), 6);
+    for code in ["OK", "DENIED", "INVALID_PATH", "TOO_LARGE", "NOT_TEXT"] {
+        assert!(
+            view.tools
+                .iter()
+                .any(|t| t.result_code.as_deref() == Some(code))
+        );
+    }
+    assert_eq!(
+        view.tools
+            .iter()
+            .find(|t| t.name == "workspace_list")
+            .unwrap()
+            .entry_count,
+        Some(3)
+    );
+    let json = serde_json::to_string(&view).unwrap();
+    for private in ["sentinel", "readToken", "../outside", ".env", "sha256"] {
+        assert!(!json.contains(private));
+    }
+    let tree = fs::read_to_string(host.index.tree(&session).unwrap()).unwrap();
+    assert!(tree.contains("allowed-sentinel"));
+    assert!(!tree.contains("forbidden-sentinel") && !tree.contains("readToken"));
+    drop(runtime);
+    drop(host);
+    fs::rename(root.join("visible.txt"), root.join("old")).unwrap();
+    let moved = project.0.with_extension("moved");
+    fs::rename(&project.0, &moved).unwrap();
+    fs::create_dir(&project.0).unwrap();
+    let host = data.open();
+    let (runtime, _) = provider_runtime(&data, "offline");
+    let restored = host.sessions.read(&runtime, &session).unwrap();
+    assert_eq!(restored.tools, view.tools);
+    assert!(!restored.workspace_available);
+    assert_eq!(
+        host.sessions.start(&runtime, &session, "again", "check"),
+        Err(SessionError::Workspace)
+    );
+    let replacement = host.index.remember("new", &root, "fixture").unwrap();
+    assert_ne!(id, replacement);
+    assert!(
+        !host
+            .index
+            .workspaces()
+            .unwrap()
+            .iter()
+            .find(|w| w.id == replacement)
+            .unwrap()
+            .readable
+    );
+    fs::remove_dir_all(moved).unwrap();
+}

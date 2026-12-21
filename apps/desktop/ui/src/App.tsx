@@ -79,7 +79,7 @@ export function App({ workbench, platform, desktopWindow }: {
       collapse={() => modal === "navigation" ? close() : setCollapsed(true)} />
   );
   const panel = (
-    <Details session={session} project={project?.name ?? "尚未选择"} path={project?.path}
+    <Details session={session} project={project?.name ?? "尚未选择"} path={project?.path} readable={project?.readable}
       local={!!local} close={() => setDetails(false)}
       clear={local && session.id ? async () => { if (await local.clear()) setDetails(false); } : undefined}
       clearDisabled={!!(playing || local?.sending || local?.loading || local?.updating)}
@@ -120,8 +120,8 @@ export function App({ workbench, platform, desktopWindow }: {
             <section className="conversation empty start">
               <div className="welcome">
                 <img src="/flight.svg" alt="" width="232" height="112" />
-                <h1>{local.loading ? "正在同步会话…" : "从一个临时项目开始"}</h1>
-                <p>选择系统临时目录中的文件夹，或直接体验本机模拟。</p>
+                <h1>{local.loading ? "正在同步会话…" : "打开一个项目"}</h1>
+                <p>选择文件夹并确认只读访问，或使用不开放文件的临时项目。</p>
               </div>
               <div className="start-actions">
                 <button disabled={local.loading || !local.available} onClick={() => local.pick()}><Icon name="folder" />打开文件夹</button>
@@ -134,7 +134,7 @@ export function App({ workbench, platform, desktopWindow }: {
               details={() => setDetails(true)} settings={settings} />
           )}
           <footer>{online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
-            : ollama ? "本机 Ollama · 对话仅发送到这台电脑，不读取项目文件"
+            : ollama ? (project?.readable ? "本机 Ollama · 只读项目，读取结果可能保存在本机历史中" : "本机 Ollama · 未授权读取项目文件")
             : local ? "离线模拟 · 历史仅保存在本机，不读取项目文件" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
         </div>
         {details && !drawer && panel}

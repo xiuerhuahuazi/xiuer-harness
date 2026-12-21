@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { ToolCards } from "./ToolCards";
+import { Fragment, useEffect, useRef } from "react";
 import { Icon } from "./Icon";
 import { draftError, isSubmitKey, modelLabel, runLabel, type Workbench } from "./workbench";
 
@@ -15,7 +16,10 @@ export function Conversation({
   const field = useRef<HTMLTextAreaElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
-  const empty = messages.length === 0;
+  const tools = session.tools ?? [];
+  const liveRuns = new Set(messages.filter(m => m.role === "user").map(m => m.runId));
+  const history = tools.filter(tool => !liveRuns.has(tool.runId));
+  const empty = messages.length === 0 && !tools.length;
   const error = draftError(draft);
   const active = playing === session.id;
   const online = session.selection?.provider === "openai";
@@ -27,7 +31,7 @@ export function Conversation({
   useEffect(() => {
     const el = timeline.current;
     if (el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [messages, session.tools]);
 
   function send() {
     if (error || locked || composing.current) return;
@@ -52,8 +56,13 @@ export function Conversation({
           }}>
           <div className="column">
             {session.historyTruncated && <p className="history-limit">仅展示当前分支最近 100 条消息</p>}
+            {history.length > 0 && <details className="tool-history" open={!messages.length || undefined}>
+              <summary>历史工具记录 · {history.length}</summary>
+              <ToolCards tools={history} />
+            </details>}
             {messages.map((message, index) => (
-              <article key={message.messageId ? [message.runId, message.role, message.messageId].join("/") : index} className={message.role}>
+              <Fragment key={message.messageId ? [message.runId, message.role, message.messageId].join("/") : index}>
+              <article className={message.role}>
                 {message.role === "assistant" && (
                   <div className="speaker">
                     <img src="/mark.svg" alt="" width="23" height="23" />Xiuer
@@ -62,6 +71,8 @@ export function Conversation({
                 )}
                 {message.text && <p>{message.text}</p>}
               </article>
+              {message.role === "user" && <ToolCards tools={tools.filter(t => t.runId === message.runId)} />}
+              </Fragment>
             ))}
             {active && <p className="progress" role="status">{local ? runLabel(session.run, session.selection?.provider) : "正在模拟回复…"}</p>}
             {!active && session.run?.reason && <div className="outcome" role="status">

@@ -27,6 +27,34 @@ globalThis.fetch = async (url, init) => {
     if (scenario === "hold") return new Promise((_, reject) => {
       init.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
     });
+    if (scenario === "workspace" || scenario === "no-access") {
+      const { messages } = JSON.parse(init.body);
+      const answers = messages.filter(m => m.role === "tool");
+      const tests = scenario === "no-access" ? [["workspace_read", "visible.txt"]] : [
+        ["workspace_list", "."], ["workspace_read", "visible.txt"], ["workspace_read", ".env"],
+        ["workspace_read", "../outside"], ["workspace_read", "large"], ["workspace_read", "binary"],
+      ];
+      if (++calls === 1) {
+        const tool_calls = tests.map(([name, path], index) => ({ index, id: "call" + index, type: "function",
+          function: { name, arguments: JSON.stringify({ path }) } }));
+        const events = [
+          { delta: { role: "assistant", tool_calls }, finish_reason: null },
+          { delta: {}, finish_reason: "tool_calls" },
+        ].map(part => ({ id: "fixture", model: process.argv[4], object: "chat.completion.chunk", choices: [{ index: 0, ...part }] }));
+        return new Response(events.map(e => "data: " + JSON.stringify(e) + "\n\n").join("") + "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } });
+      }
+      assert.equal(calls, 2);
+      assert.equal(answers.length, tests.length);
+      const output = JSON.stringify(answers);
+      assert.doesNotMatch(output, /forbidden-sentinel|readToken|\.env/);
+      assert.match(output, /DENIED/);
+      if (scenario === "workspace") {
+        for (const expected of ["visible.txt", "allowed-sentinel", "INVALID_PATH", "TOO_LARGE", "NOT_TEXT"]) {
+          assert.ok(output.includes(expected));
+        }
+      } else assert.doesNotMatch(output, /allowed-sentinel/);
+    }
     const event = { id: "fixture", model: process.argv[4], object: "chat.completion.chunk",
       choices: [{ index: 0, delta: { role: "assistant", content: "local response" }, finish_reason: "stop" }] };
     return new Response("data: " + JSON.stringify(event) + "\n\ndata: [DONE]\n\n",

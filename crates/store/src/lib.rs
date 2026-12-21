@@ -1,5 +1,7 @@
 //! Rust owns the index. Only the adapter interprets Pi's JSONL tree.
 mod paths;
+mod tools;
+pub use tools::Tool;
 #[cfg(test)]
 mod tests;
 pub use paths::identity;
@@ -50,6 +52,7 @@ pub struct Workspace {
     pub root: PathBuf,
     pub identity: String,
     pub name: String,
+    pub readable: bool,
 }
 
 pub struct Session {
@@ -117,6 +120,7 @@ impl Index {
         }
         // Never replay a stale task. Preserve the accepted request ID and any review barrier.
         let tx = db.transaction()?;
+        tx.execute_batch(include_str!("readonly.sql"))?;
         let at = now()?;
         tx.execute(
             "UPDATE sessions SET revision=revision+1, updated_at=? WHERE id IN
@@ -164,7 +168,9 @@ impl Index {
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let db = self.connection()?;
         let mut query = db.prepare(
-            "SELECT id,root,identity,name FROM workspaces ORDER BY opened_at DESC,rowid DESC",
+            "SELECT id,root,identity,name,EXISTS(
+                SELECT 1 FROM workspace_access WHERE workspace_id=w.id AND identity=w.identity
+             ) FROM workspaces w ORDER BY opened_at DESC,rowid DESC",
         )?;
         Ok(query
             .query_map([], |r| {
@@ -173,6 +179,7 @@ impl Index {
                     root: PathBuf::from(r.get::<_, String>(1)?),
                     identity: r.get(2)?,
                     name: r.get(3)?,
+                    readable: r.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)

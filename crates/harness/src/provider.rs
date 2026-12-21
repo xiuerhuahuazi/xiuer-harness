@@ -3,7 +3,7 @@ use crate::sessions::Error;
 use serde::Serialize;
 use std::path::PathBuf;
 
-pub const DISCLOSURE: &str = "openai-v1";
+pub const DISCLOSURE: &str = "openai-v2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Model {
@@ -78,6 +78,7 @@ pub(crate) struct Archive {
     pub path: PathBuf,
     pub pi_id: String,
     pub workspace: String,
+    pub identity: String,
     pub resume: bool,
     pub inspect: bool,
     pub index: xiuer_store::Index,

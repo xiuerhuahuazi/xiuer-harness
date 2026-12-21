@@ -1,18 +1,19 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { draftError, type Message, type Project, type Providers, type RunState, type Selection, type Session, type Workbench } from "./workbench";
+import { draftError, type Message, type Project, type Providers, type RunState, type Selection, type Session, type ToolCall, type Workbench } from "./workbench";
 
-type Workspace = { workspaceId: string; name: string; displayPath: string; mode: "read" };
+type Workspace = { workspaceId: string; name: string; displayPath: string; readable?: boolean; mode: "read" };
 type Index = { historyPath?: string; projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
   defaultModel: Selection; grants: string[] };
 export type Snapshot = Selection & {
   sessionId: string; workspaceId: string; revision: number; title: string;
-  messages: Message[]; run: RunState | null;
+  messages: Message[]; tools?: ToolCall[]; run: RunState | null;
   historyTruncated?: boolean; historyError?: boolean; workspaceAvailable?: boolean; updatedAt?: string;
 };
 
 export type Change = { sessionId: string; runId: string; revision: number } & (
   | { type: "run.changed"; data: RunState & { title: string; user?: Message } }
+  | { type: "tool.changed"; data: ToolCall }
   | { type: "text.delta"; data: { messageId: string; delta: string } }
   | { type: "message.final"; data: { messageId: string; text: string } }
 );
@@ -47,7 +48,7 @@ export const nativeBridge = {
 };
 
 function project(item: Workspace): Project {
-  return { id: item.workspaceId, name: item.name, path: item.displayPath };
+  return { id: item.workspaceId, name: item.name, path: item.displayPath, readable: item.readable };
 }
 
 function active(view: Snapshot) {
@@ -62,9 +63,19 @@ export function advance(view: Snapshot, change: Change): Snapshot | null {
   if (change.type === "run.changed") {
     const { user, title, ...run } = change.data;
     if (run.runId !== runId || (!user && view.run?.runId !== runId)) return null;
+    if (!["starting", "running", "cancelling"].includes(run.state)
+      && view.tools?.some(t => t.runId === runId && t.status === "running")) return null;
     return { ...view, revision, run, title, messages: user ? [...view.messages, user] : view.messages };
   }
   if (!view.run || view.run.runId !== runId || !active(view)) return null;
+  if (change.type === "tool.changed") {
+    if (change.data.runId !== runId) return null;
+    const tools = view.tools?.slice() ?? [];
+    const index = tools.findIndex(t => t.runId === runId && t.toolCallId === change.data.toolCallId);
+    if (index !== -1 && (tools[index]?.name !== change.data.name || tools[index]?.status !== "running")) return null;
+    tools[index === -1 ? tools.length : index] = change.data;
+    return { ...view, tools, revision };
+  }
   const { messageId } = change.data;
   const messages = view.messages.slice();
   const index = messages.findIndex(m => m.role === "assistant" && m.runId === runId && m.messageId === messageId);
@@ -78,6 +89,7 @@ const suggestions = [
   { icon: "flask", label: "模拟重试", prompt: "/retry" },
   { icon: "code", label: "等待我停止", prompt: "/wait" },
 ] as const;
+const inspectProject = { icon: "tree", label: "查看项目目录", prompt: "请调用 workspace_list 列出项目根目录，再简要说明目录结构。" } as const;
 const smoke = [{ icon: "flask", label: "填入测试消息", prompt: "请只回复「连接成功」。" }] as const;
 
 // The WebView owns drafts and selection. Each Rust session owns one replaceable subscription.
@@ -126,14 +138,16 @@ export class LocalClient {
       selection: { provider: view.provider, model: view.model },
       historyTruncated: view.historyTruncated, historyError: view.historyError,
       workspaceAvailable: view.workspaceAvailable, updatedAt: view.updatedAt,
-      messages: view.messages, run: view.run, draft: this.drafts.get(view.sessionId) ?? "",
+      messages: view.messages, tools: view.tools, run: view.run, draft: this.drafts.get(view.sessionId) ?? "",
     }));
     const session: Session = sessions.find(s => s.id === this.selected) ?? sessions[0]
       ?? { id: "", projectId: "", title: "开始", messages: [], draft: "" };
     const playing = Array.from(this.views.values()).find(active)?.sessionId;
     return {
       projects: this.projects, sessions, session, playing,
-      suggestions: session.selection?.model === "fixture-v1" ? suggestions : smoke,
+      suggestions: session.selection?.model === "fixture-v1" ? suggestions
+        : session.selection?.provider === "ollama" && this.projects.some(p => p.id === session.projectId && p.readable)
+          ? [inspectProject, ...smoke] : smoke,
       select: id => this.select(id),
       create: id => { void this.open(id); },
       edit: text => { this.drafts.set(session.id, text); this.emit(); },
@@ -198,7 +212,7 @@ export class LocalClient {
   async decide(session: Session, allow: boolean) {
     if (!this.providers || !session.projectId || (allow && session.selection?.provider !== "openai")) return;
     const version = this.providers.disclosureVersion;
-    if (allow && version !== "openai-v1") return;
+    if (allow && version !== "openai-v2") return;
     await this.updateProviders(() => this.api.decide(session.projectId, version, allow));
   }
 

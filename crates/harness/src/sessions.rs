@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
-pub use xiuer_store::{Index, Workspace};
+pub use xiuer_store::{Index, Tool, Workspace};
 
 const HISTORY: usize = 128;
 type Sink = Box<dyn Fn(Change) -> bool + Send>;
@@ -103,6 +103,7 @@ pub struct Snapshot {
     pub revision: u64,
     pub run: Option<RunState>,
     pub messages: Vec<Message>,
+    pub tools: Vec<Tool>,
     pub history_truncated: bool,
     pub history_error: bool,
     pub workspace_available: bool,
@@ -130,6 +131,8 @@ pub enum Update {
         #[serde(skip_serializing_if = "Option::is_none")]
         user: Option<Message>,
     },
+    #[serde(rename = "tool.changed")]
+    Tool(Tool),
     #[serde(rename = "text.delta")]
     Delta { message_id: String, delta: String },
     #[serde(rename = "message.final")]
@@ -176,6 +179,7 @@ impl Session {
             path,
             pi_id: d.pi_id.clone(),
             workspace: self.snapshot.workspace_id.clone(),
+            identity: d.identity.clone(),
             resume,
             inspect: request.is_none(),
             index: d.index.clone(),
@@ -257,12 +261,26 @@ impl Session {
         };
         if run.run_id != run_id
             || !run.active()
-            || (run.stop_requested && !matches!(event, Event::Finished(_)))
+            || (run.stop_requested && !matches!(event, Event::Finished(_) | Event::Tool(_)))
         {
             return;
         }
         let mut code = None;
         match event {
+            Event::Tool(tool) => {
+                if let Some(previous) = self
+                    .snapshot
+                    .tools
+                    .iter_mut()
+                    .find(|t| t.run_id == run_id && t.tool_call_id == tool.tool_call_id)
+                {
+                    *previous = tool.clone();
+                } else {
+                    self.snapshot.tools.push(tool.clone());
+                }
+                self.publish(Update::Tool(tool));
+                return;
+            }
             Event::Started => run.state = "running",
             Event::Retrying { attempt, .. } => run.attempt = Some(attempt),
             Event::Delta { message_id, text } => return self.record_text(message_id, text, false),
@@ -272,6 +290,26 @@ impl Session {
                 run.state = "cancelling";
             }
             Event::Finished(outcome) => {
+                // The supervisor reserves a terminal slot even if the consumer was stalled.
+                for tool in &mut self.snapshot.tools {
+                    if tool.run_id == run_id && tool.status == "running" {
+                        let cancelled = matches!(outcome, Outcome::Cancelled);
+                        tool.status = if cancelled {
+                            "cancelled"
+                        } else {
+                            "interrupted"
+                        }
+                        .into();
+                        tool.result_code = Some(
+                            if cancelled {
+                                "CANCELLED"
+                            } else {
+                                "WORKER_LOST"
+                            }
+                            .into(),
+                        );
+                    }
+                }
                 run.attempt = None;
                 (run.state, run.reason) = match outcome {
                     Outcome::Completed | Outcome::Handled => ("completed", None),
@@ -376,6 +414,7 @@ impl Sessions {
                 .latest(&row.id)?
                 .map(|r| RunState::recovered(r, selection));
             let snapshot = Snapshot {
+                tools: index.tools(&row.id)?,
                 session_id: row.id,
                 workspace_id: row.workspace_id,
                 selection,
@@ -531,6 +570,7 @@ impl Sessions {
             title: "新会话".into(),
             revision: 0,
             run: None,
+            tools: vec![],
             messages: vec![],
             history_truncated: false,
             history_error: false,
