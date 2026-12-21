@@ -4145,7 +4145,10 @@ dependencies = [
 name = "xiuer-harness"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
+ "getrandom 0.4.4",
  "jsonschema",
+ "serde",
  "serde_json",
 ]
 

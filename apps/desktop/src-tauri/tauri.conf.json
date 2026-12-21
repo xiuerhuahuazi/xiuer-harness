@@ -25,7 +25,9 @@
   "bundle": {
     "active": false,
     "icon": [
-      "gen/icons/icon.ico"
+      "gen/icons/icon.ico",
+      "gen/icons/icon.icns",
+      "gen/icons/icon.png"
     ]
   }
 }
