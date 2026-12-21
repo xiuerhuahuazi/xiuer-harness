@@ -1,19 +1,23 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { draftError, type Message, type Project, type Providers, type RunState, type Selection, type Session, type ToolCall, type Workbench } from "./workbench";
+import { draftError, type Approval, type FileOutcome, type Mode, type Message, type Project, type Providers, type RunState, type Selection, type Session, type ToolCall, type Workbench } from "./workbench";
 
-type Workspace = { workspaceId: string; name: string; displayPath: string; readable?: boolean; mode: "read" };
+type Workspace = { workspaceId: string; name: string; displayPath: string; readable?: boolean; practice?: boolean; mode: "read" };
 type Index = { historyPath?: string; projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
   defaultModel: Selection; grants: string[] };
 export type Snapshot = Selection & {
   sessionId: string; workspaceId: string; revision: number; title: string;
   messages: Message[]; tools?: ToolCall[]; run: RunState | null;
+  mode?: Mode; pendingApproval?: Approval | null; fileOutcome?: FileOutcome | null;
   historyTruncated?: boolean; historyError?: boolean; workspaceAvailable?: boolean; updatedAt?: string;
 };
 
 export type Change = { sessionId: string; runId: string; revision: number } & (
   | { type: "run.changed"; data: RunState & { title: string; user?: Message } }
   | { type: "tool.changed"; data: ToolCall }
+  | { type: "approval.requested"; data: Approval }
+  | { type: "approval.closed"; data: { approvalId: string; reason: string } }
+  | { type: "file.reconciled"; data: { operationId: string; path: string; fileOutcome: FileOutcome; checkedAt: string } }
   | { type: "text.delta"; data: { messageId: string; delta: string } }
   | { type: "message.final"; data: { messageId: string; text: string } }
 );
@@ -38,7 +42,10 @@ export const nativeBridge = {
   credential: (action: "set" | "remove") => request<{ configured: boolean }>("provider.configure", { provider: "openai", action }),
   decide: (workspaceId: string, disclosureVersion: string, allow: boolean) =>
     request<{ grants: string[] }>("consent.decide", { workspaceId, provider: "openai", disclosureVersion, allow }),
-  configure: (sessionId: string, model: string) => request<Snapshot>("session.configure", { sessionId, mode: "read", model }),
+  practice: () => request<Workspace>("workspace.practice"),
+  focus: (sessionId: string) => request<null>("session.focus", { sessionId }),
+  approval: (approvalId: string, decision: "approve" | "reject") => request<{ accepted: boolean }>("approval.decide", { approvalId, decision }),
+  configure: (sessionId: string, model: string, mode: Mode = "read") => request<Snapshot>("session.configure", { sessionId, mode, model }),
   snapshot: (sessionId: string) => request<Snapshot>("run.snapshot", { sessionId }),
   subscribe: (sessionId: string, afterRevision: number, receive: (change: Change) => void) =>
     request<null>("run.subscribe", { sessionId, afterRevision, channel: new Channel(receive) }),
@@ -48,11 +55,11 @@ export const nativeBridge = {
 };
 
 function project(item: Workspace): Project {
-  return { id: item.workspaceId, name: item.name, path: item.displayPath, readable: item.readable };
+  return { id: item.workspaceId, name: item.name, path: item.displayPath, readable: item.readable, practice: item.practice };
 }
 
 function active(view: Snapshot) {
-  return view.run && ["starting", "running", "cancelling"].includes(view.run.state);
+  return view.run && ["starting", "running", "awaiting_approval", "committing", "cancelling"].includes(view.run.state);
 }
 
 // Null signals a gap. Never guess what a missing event contained or resubmit on refresh.
@@ -63,18 +70,36 @@ export function advance(view: Snapshot, change: Change): Snapshot | null {
   if (change.type === "run.changed") {
     const { user, title, ...run } = change.data;
     if (run.runId !== runId || (!user && view.run?.runId !== runId)) return null;
-    if (!["starting", "running", "cancelling"].includes(run.state)
+    if (!["starting", "running", "awaiting_approval", "committing", "cancelling"].includes(run.state)
       && view.tools?.some(t => t.runId === runId && t.status === "running")) return null;
-    return { ...view, revision, run, title, messages: user ? [...view.messages, user] : view.messages };
+    return { ...view, revision, run, title, ...(user && { pendingApproval: null, fileOutcome: null }),
+      ...(run.stopRequested && { pendingApproval: null }), messages: user ? [...view.messages, user] : view.messages };
   }
   if (!view.run || view.run.runId !== runId || !active(view)) return null;
+  if (change.type === "approval.requested") {
+    const item = change.data;
+    if (view.mode !== "confirm" || view.run.stopRequested || item.workspaceId !== view.workspaceId
+      || !view.tools?.some(t => t.runId === runId && t.toolCallId === item.toolCallId && t.name === "workspace_patch"
+        && t.status === "running" && t.path === item.path)) return null;
+    return { ...view, revision, pendingApproval: item, run: { ...view.run, state: "awaiting_approval" } };
+  }
+  if (change.type === "approval.closed") {
+    if (view.pendingApproval?.approvalId !== change.data.approvalId && !view.run.stopRequested) return null;
+    return { ...view, revision, pendingApproval: null, run: { ...view.run,
+      state: view.run.stopRequested ? "cancelling" : change.data.reason === "approved" ? "committing" : "running" } };
+  }
+  if (change.type === "file.reconciled") {
+    return { ...view, revision, fileOutcome: change.data.fileOutcome,
+      run: { ...view.run, state: view.run.stopRequested ? "cancelling" : "running" } };
+  }
   if (change.type === "tool.changed") {
     if (change.data.runId !== runId) return null;
     const tools = view.tools?.slice() ?? [];
     const index = tools.findIndex(t => t.runId === runId && t.toolCallId === change.data.toolCallId);
     if (index !== -1 && (tools[index]?.name !== change.data.name || tools[index]?.status !== "running")) return null;
     tools[index === -1 ? tools.length : index] = change.data;
-    return { ...view, tools, revision };
+    return { ...view, tools, revision,
+      fileOutcome: change.data.name === "workspace_patch" ? view.fileOutcome ?? "unchanged" : view.fileOutcome };
   }
   const { messageId } = change.data;
   const messages = view.messages.slice();
@@ -89,6 +114,8 @@ const suggestions = [
   { icon: "flask", label: "模拟重试", prompt: "/retry" },
   { icon: "code", label: "等待我停止", prompt: "/wait" },
 ] as const;
+const practicePrompt = "请先使用 workspace_read 读取 README.md，再调用 workspace_patch，把唯一一处 npm start 改成 npm run dev。oldText 只填 npm start，newText 只填 npm run dev。只提议这一次，等待工具返回后简短说明结果。";
+const practiceEdit = { icon: "code", label: "修改启动命令", prompt: "把 README.md 中的 npm start 改成 npm run dev。" } as const;
 const inspectProject = { icon: "tree", label: "查看项目目录", prompt: "请调用 workspace_list 列出项目根目录，再简要说明目录结构。" } as const;
 const smoke = [{ icon: "flask", label: "填入测试消息", prompt: "请只回复「连接成功」。" }] as const;
 
@@ -105,6 +132,7 @@ export class LocalClient {
   private tokens = new Map<string, symbol>();
   private selected = "";
   private pending = new Map<string, { text: string; request: string }>();
+  private switching = false;
   private sending = false;
   private loading = true;
   private restoration = 0;
@@ -136,6 +164,8 @@ export class LocalClient {
     const sessions: Session[] = Array.from(this.views.values(), view => ({
       id: view.sessionId, projectId: view.workspaceId, title: view.title,
       selection: { provider: view.provider, model: view.model },
+      mode: view.mode, practice: this.projects.some(p => p.id === view.workspaceId && p.practice),
+      pendingApproval: view.pendingApproval, fileOutcome: view.fileOutcome,
       historyTruncated: view.historyTruncated, historyError: view.historyError,
       workspaceAvailable: view.workspaceAvailable, updatedAt: view.updatedAt,
       messages: view.messages, tools: view.tools, run: view.run, draft: this.drafts.get(view.sessionId) ?? "",
@@ -145,7 +175,9 @@ export class LocalClient {
     const playing = Array.from(this.views.values()).find(active)?.sessionId;
     return {
       projects: this.projects, sessions, session, playing,
-      suggestions: session.selection?.model === "fixture-v1" ? suggestions
+      suggestions: session.mode === "confirm"
+        ? [session.selection?.provider === "ollama" ? { ...practiceEdit, prompt: practicePrompt } : practiceEdit]
+        : session.selection?.model === "fixture-v1" ? suggestions
         : session.selection?.provider === "ollama" && this.projects.some(p => p.id === session.projectId && p.readable)
           ? [inspectProject, ...smoke] : smoke,
       select: id => this.select(id),
@@ -160,6 +192,18 @@ export class LocalClient {
         credential: action => { void this.updateProviders(() => this.api.credential(action)); },
         consent: allow => { void this.decide(session, allow); },
         choose: selection => { void this.choose(session, selection); },
+        practice: () => { void this.open(undefined, false, undefined, true); },
+        mode: mode => { if (session.selection) void this.choose(session, session.selection, mode); },
+        approval: async (id, decision) => {
+          if (this.switching || session.id !== this.selected || this.views.get(session.id)?.pendingApproval?.approvalId !== id) return false;
+          this.error = undefined;
+          try { return (await this.api.approval(id, decision)).accepted; }
+          catch (error) {
+            this.report(error);
+            await this.connect(session.id).catch(e => this.report(e));
+            return false;
+          }
+        },
         pick: (temporary = false) => { void this.open(undefined, temporary); },
         reconnect: () => { void this.restore(); },
         sending: this.sending, loading: this.loading, available: this.available, error: this.error,
@@ -216,23 +260,31 @@ export class LocalClient {
     await this.updateProviders(() => this.api.decide(session.projectId, version, allow));
   }
 
-  async choose(session: Session, selection: Selection) {
+  async choose(session: Session, selection: Selection, mode: Mode = "read") {
     if (!session.id || this.loading || this.sending || this.updating || this.state.playing) return;
     if (session.selection?.provider !== selection.provider) {
       return this.open(session.projectId, false, selection);
     }
-    if (session.selection.model === selection.model) return;
+    if (session.selection.model === selection.model && (session.mode ?? "read") === mode) return;
     this.loading = true;
     this.error = undefined;
     this.emit();
     try {
-      await this.connect(session.id, await this.api.configure(session.id, selection.model));
+      await this.connect(session.id, await this.api.configure(session.id, selection.model, mode));
     } catch (error) { this.report(error); }
     finally { this.loading = false; this.emit(); }
   }
 
-  private select(id: string) {
-    if (!this.views.has(id)) return;
+  private async select(id: string) {
+    if (this.switching || !this.views.has(id)) return;
+    const activeId = this.state.playing ?? (this.sending ? this.selected : undefined);
+    if (this.selected !== id && activeId && this.views.get(activeId)?.mode === "confirm") {
+      this.switching = true;
+      try { await this.api.focus(id); }
+      catch (error) { this.report(error); return; }
+      finally { this.switching = false; }
+      if (!this.views.has(id)) return;
+    }
     this.selected = id;
     // Store only an opaque selection in the current navigation entry, never a prompt or path.
     if (typeof history !== "undefined") history.replaceState({ session: id }, "");
@@ -257,6 +309,7 @@ export class LocalClient {
       this.projects = index.projects.map(project);
       const chosen = typeof history === "undefined" ? undefined : history.state?.session;
       this.selected = index.sessionIds.includes(chosen) ? chosen : index.activeSessionId ?? index.sessionIds[0] ?? "";
+      if (index.activeSessionId && this.selected) await this.api.focus(this.selected);
       const foreground = new Set([this.selected, index.activeSessionId]);
       for (const id of foreground) if (id) await this.connect(id);
       if (restoration !== this.restoration) return;
@@ -316,16 +369,18 @@ export class LocalClient {
     } catch (error) { this.report(error); }
   }
 
-  async open(workspaceId?: string, temporary = false, selection?: Selection) {
+  async open(workspaceId?: string, temporary = false, selection?: Selection, practice = false) {
     if (this.loading || !this.available || !this.defaultModel) return;
     this.loading = true;
     this.error = undefined;
     this.emit();
     try {
       if (!workspaceId) {
-        const picked = await this.api.pick(temporary);
+        const picked = practice ? await this.api.practice() : await this.api.pick(temporary);
         if (!picked) return;
         workspaceId = picked.workspaceId;
+        if (practice) selection = this.defaultModel.provider === "mock"
+          ? { provider: "mock", model: "sdk-fixture" } : { provider: "ollama", model: "qwen3-8b:latest" };
         this.projects = [project(picked), ...this.projects.filter(p => p.id !== workspaceId)];
         const existing = this.state.sessions.find(s => s.projectId === workspaceId);
         if (existing) {
@@ -338,7 +393,7 @@ export class LocalClient {
       const sameProject = current.projectId === workspaceId ? current.selection : undefined;
       const view = await this.api.open(workspaceId, selection ?? sameProject ?? this.defaultModel);
       await this.connect(view.sessionId, view);
-      this.select(view.sessionId);
+      await this.select(view.sessionId);
     } catch (error) { this.report(error); }
     finally { this.loading = false; this.emit(); }
   }
@@ -359,6 +414,7 @@ export class LocalClient {
       const run = await this.api.start(id, request, draft);
       this.pending.delete(id);
       if (this.drafts.get(id) === draft) this.drafts.delete(id);
+      if (this.selected && this.selected !== id) await this.api.focus(this.selected);
       if (this.views.get(id)?.run?.runId !== run.runId) await this.connect(id);
     } catch (error) {
       if (error instanceof CommandError) this.pending.delete(id);

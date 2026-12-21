@@ -33,6 +33,7 @@ pub(super) struct Project {
     name: String,
     display_path: String,
     readable: bool,
+    practice: bool,
     mode: &'static str,
 }
 
@@ -41,11 +42,19 @@ impl From<Workspace> for Project {
         Self {
             workspace_id: row.id,
             readable: row.readable,
+            practice: row.practice,
             name: row.name,
             display_path: row.root.to_string_lossy().into_owned(),
             mode: "read",
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Decision {
+    Approve,
+    Reject,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +66,15 @@ enum Request {
     Pick {},
     #[serde(rename = "workspace.temporary")]
     Temporary {},
+    #[serde(rename = "workspace.practice")]
+    Practice {},
+    #[serde(rename = "approval.decide")]
+    Approval {
+        approval_id: String,
+        decision: Decision,
+    },
+    #[serde(rename = "session.focus")]
+    Focus { session_id: String },
     #[serde(rename = "provider.list")]
     Providers {},
     #[serde(rename = "provider.configure")]
@@ -158,6 +176,11 @@ fn response(result: Result<Value, Error>) -> Value {
             "此模型不可用，请在设置中重新选择。",
             false,
         ),
+        Err(Error::StaleApproval) => failure(
+            "STALE_APPROVAL",
+            "这次审批已失效，请查看最新的工具记录。",
+            false,
+        ),
         Err(Error::Resync) => failure("RESYNC_REQUIRED", "正在重新同步会话。", true),
         Err(Error::Unavailable) => failure(
             "UNAVAILABLE",
@@ -238,6 +261,7 @@ impl DesktopRuntime {
                 name,
             )?,
             readable: grant.is_some(),
+            practice: false,
             name: name.to_owned(),
             display_path: display.to_owned(),
             mode: "read",
@@ -266,6 +290,26 @@ impl DesktopRuntime {
                 "grants": sessions.grants(),
                 "defaultModel": provider::catalog()[0],
             })),
+            Request::Approval {
+                approval_id,
+                decision,
+            } => {
+                if !self.harness.decide_approval(
+                    window.label(),
+                    &approval_id,
+                    matches!(decision, Decision::Approve),
+                ) {
+                    return Err(Error::StaleApproval);
+                }
+                Ok(json!({"accepted":true}))
+            }
+            Request::Focus { session_id } => {
+                sessions.snapshot(&session_id)?;
+                self.harness
+                    .focus(&session_id)
+                    .map_err(|_| Error::Unavailable)?;
+                Ok(Value::Null)
+            }
             Request::Providers {} => Ok(json!({
                 "models": provider::catalog(),
                 "defaultModel": provider::catalog()[0],
@@ -356,9 +400,10 @@ impl DesktopRuntime {
                 &session_id,
                 &run_id
             )?)),
-            Request::Pick {} | Request::Temporary {} | Request::Credentials { .. } => {
-                Err(Error::BadRequest)
-            }
+            Request::Practice {}
+            | Request::Pick {}
+            | Request::Temporary {}
+            | Request::Credentials { .. } => Err(Error::BadRequest),
         }
     }
 }
@@ -395,9 +440,6 @@ async fn configure_key(window: WebviewWindow, action: Action) -> Result<Value, E
 fn snapshot(view: Snapshot) -> Value {
     let mut data = json!(view);
     data["status"] = json!(view.run.as_ref().map_or("idle", |r| r.state));
-    data["mode"] = json!("read");
-    data["pendingApproval"] = Value::Null;
-    data["fileOutcome"] = Value::Null;
     data
 }
 
@@ -508,6 +550,9 @@ async fn browse(window: &WebviewWindow, request: Request) -> Result<Value, Error
 
 #[tauri::command]
 async fn workbench(window: WebviewWindow, request: Value) -> Value {
+    if window.label() != "main" && request["command"] == "approval.decide" {
+        return response(Err(Error::StaleApproval));
+    }
     if window.label() != "main"
         || !window.url().is_ok_and(|u| {
             matches!(
@@ -565,6 +610,23 @@ async fn workbench(window: WebviewWindow, request: Value) -> Value {
     let Some(host) = guard.as_mut() else {
         return response(Err(Error::Unavailable));
     };
+    if matches!(request, Request::Practice {}) {
+        let mut bytes = [0; 16];
+        if getrandom::fill(&mut bytes).is_err() {
+            return response(Err(Error::Unavailable));
+        }
+        return response(
+            host.index
+                .practice(&format!("{:032x}", u128::from_be_bytes(bytes)))
+                .map(|workspace| {
+                    let project = Project::from(workspace);
+                    let result = json!(project);
+                    host.projects.insert(0, project);
+                    result
+                })
+                .map_err(Into::into),
+        );
+    }
     if let Some((path, grant)) = chosen {
         return response(host.remember(&path, grant.as_deref()));
     }
@@ -637,6 +699,11 @@ mod tests {
     fn incoming_requests_cannot_choose_paths_or_override_window_identity() {
         for request in [
             json!({"command":"workspace.pick","path":"arbitrary"}),
+            json!({"command":"workspace.practice","path":"arbitrary"}),
+            json!({"command":"approval.decide","approvalId":"a","decision":"approve","path":"x"}),
+            json!({"command":"approval.decide","approvalId":"a","decision":"approve","newText":"x"}),
+            json!({"command":"approval.decide","approvalId":"a","decision":"approve","windowId":"main"}),
+            json!({"command":"approval.decide","approvalId":"a","decision":"accept"}),
             json!({"command":"session.clear","sessionId":"s","confirmed":true}),
             json!({"command":"session.clear","sessionId":"s","path":"fake"}),
             json!({"command":"session.open","workspaceId":"w","piSessionId":"s"}),

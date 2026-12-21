@@ -1,7 +1,7 @@
 //! Live projections and durable session ownership. Restoring a view never starts a run.
 use crate::provider::Archive;
 use crate::{
-    Event, Fault, Outcome, Runtime,
+    AccessMode, Approval, Event, Fault, FileResult, Outcome, Runtime,
     protocol::id,
     provider::{self, Launch, MOCK, Model},
 };
@@ -30,6 +30,7 @@ pub enum Error {
     Model,
     Storage,
     Resync,
+    StaleApproval,
     Unavailable,
 }
 
@@ -79,7 +80,10 @@ impl RunState {
         }
     }
     pub fn active(&self) -> bool {
-        matches!(self.state, "starting" | "running" | "cancelling")
+        matches!(
+            self.state,
+            "starting" | "running" | "awaiting_approval" | "committing" | "cancelling"
+        )
     }
 }
 
@@ -104,6 +108,9 @@ pub struct Snapshot {
     pub run: Option<RunState>,
     pub messages: Vec<Message>,
     pub tools: Vec<Tool>,
+    pub mode: AccessMode,
+    pub pending_approval: Option<Approval>,
+    pub file_outcome: Option<String>,
     pub history_truncated: bool,
     pub history_error: bool,
     pub workspace_available: bool,
@@ -131,6 +138,15 @@ pub enum Update {
         #[serde(skip_serializing_if = "Option::is_none")]
         user: Option<Message>,
     },
+    #[serde(rename = "approval.requested")]
+    Approval(Box<Approval>),
+    #[serde(rename = "approval.closed")]
+    Closed {
+        approval_id: String,
+        reason: &'static str,
+    },
+    #[serde(rename = "file.reconciled")]
+    File(FileResult),
     #[serde(rename = "tool.changed")]
     Tool(Tool),
     #[serde(rename = "text.delta")]
@@ -176,6 +192,11 @@ impl Session {
             return Err(Error::History);
         }
         Ok(Some(Archive {
+            mode: if request.is_none() {
+                AccessMode::Read
+            } else {
+                self.snapshot.mode
+            },
             path,
             pi_id: d.pi_id.clone(),
             workspace: self.snapshot.workspace_id.clone(),
@@ -261,13 +282,52 @@ impl Session {
         };
         if run.run_id != run_id
             || !run.active()
-            || (run.stop_requested && !matches!(event, Event::Finished(_) | Event::Tool(_)))
+            || (run.stop_requested
+                && !matches!(
+                    event,
+                    Event::Finished(_)
+                        | Event::Tool(_)
+                        | Event::ApprovalClosed { .. }
+                        | Event::Reconciled(_)
+                ))
         {
             return;
         }
         let mut code = None;
         match event {
+            Event::Approval(view) => {
+                run.state = "awaiting_approval";
+                self.snapshot.pending_approval = Some((*view).clone());
+                self.publish(Update::Approval(view));
+                return;
+            }
+            Event::ApprovalClosed { id, reason } => {
+                self.snapshot.pending_approval = None;
+                if !run.stop_requested {
+                    run.state = if reason == "approved" {
+                        "committing"
+                    } else {
+                        "running"
+                    };
+                }
+                self.publish(Update::Closed {
+                    approval_id: id,
+                    reason,
+                });
+                return;
+            }
+            Event::Reconciled(file) => {
+                if !run.stop_requested {
+                    run.state = "running";
+                }
+                self.snapshot.file_outcome = Some(file.file_outcome.clone());
+                self.publish(Update::File(file));
+                return;
+            }
             Event::Tool(tool) => {
+                if tool.name == "workspace_patch" && self.snapshot.file_outcome.is_none() {
+                    self.snapshot.file_outcome = Some("unchanged".into());
+                }
                 if let Some(previous) = self
                     .snapshot
                     .tools
@@ -290,6 +350,10 @@ impl Session {
                 run.state = "cancelling";
             }
             Event::Finished(outcome) => {
+                self.snapshot.pending_approval = None;
+                if run.state == "committing" {
+                    self.snapshot.file_outcome = Some("needs_review".into());
+                }
                 // The supervisor reserves a terminal slot even if the consumer was stalled.
                 for tool in &mut self.snapshot.tools {
                     if tool.run_id == run_id && tool.status == "running" {
@@ -342,7 +406,10 @@ impl Session {
             match d.index.update(
                 &self.snapshot.session_id,
                 run_id,
-                run.state,
+                match run.state {
+                    "awaiting_approval" | "committing" => "running",
+                    other => other,
+                },
                 run.stop_requested,
                 code.as_deref(),
                 self.snapshot.revision + 1,
@@ -414,6 +481,13 @@ impl Sessions {
                 .latest(&row.id)?
                 .map(|r| RunState::recovered(r, selection));
             let snapshot = Snapshot {
+                mode: AccessMode::Read,
+                pending_approval: None,
+                file_outcome: run
+                    .as_ref()
+                    .map(|r| index.file_outcome(&r.run_id))
+                    .transpose()?
+                    .flatten(),
                 tools: index.tools(&row.id)?,
                 session_id: row.id,
                 workspace_id: row.workspace_id,
@@ -571,6 +645,9 @@ impl Sessions {
             revision: 0,
             run: None,
             tools: vec![],
+            mode: AccessMode::Read,
+            pending_approval: None,
+            file_outcome: None,
             messages: vec![],
             history_truncated: false,
             history_error: false,
@@ -627,15 +704,27 @@ impl Sessions {
         model: &str,
     ) -> Result<Snapshot, Error> {
         let mut store = self.0.lock().unwrap();
-        if mode != "read" {
-            return Err(Error::BadRequest);
-        }
+        let mode = match mode {
+            "read" => AccessMode::Read,
+            "confirm" => AccessMode::Confirm,
+            _ => return Err(Error::BadRequest),
+        };
         if store.changing_credentials || store.sessions.iter().any(Session::active) {
             return Err(Error::Busy);
         }
         let s = store.session(session)?;
         let selection = Model::resolve(s.snapshot.selection.provider, model)?;
-        if selection != s.snapshot.selection {
+        if mode == AccessMode::Confirm {
+            let d = s.durable.as_ref().ok_or(Error::BadRequest)?;
+            if selection == MOCK
+                || !d
+                    .index
+                    .can_propose(&s.snapshot.workspace_id, &d.identity, &s.cwd)?
+            {
+                return Err(Error::BadRequest);
+            }
+        }
+        if selection != s.snapshot.selection || mode != s.snapshot.mode {
             runtime
                 .invalidate(vec![session.to_owned()])
                 .map_err(|_| Error::Unavailable)?;
@@ -646,6 +735,7 @@ impl Sessions {
                     s.snapshot.revision + 1,
                 )?);
             }
+            s.snapshot.mode = mode;
             s.snapshot.selection = selection;
             s.snapshot.revision += 1;
             s.history.clear();
@@ -925,6 +1015,8 @@ impl Sessions {
         }
         s.requests
             .insert(request.to_owned(), (view.messages.len(), state.clone()));
+        view.file_outcome = None;
+        view.pending_approval = None;
         view.run = Some(state.clone());
         view.messages.push(user.clone());
         s.changed(Some(user));

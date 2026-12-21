@@ -1,5 +1,9 @@
 //! Per-run queues. Only the supervisor can publish a result, including on cancellation.
-use crate::{Fault, provider::Launch};
+use crate::{
+    AccessMode, Fault,
+    approval::{Closed, Review},
+    provider::Launch,
+};
 use crossbeam_channel::{Receiver, Sender, bounded, never};
 use serde_json::{Value, json};
 use std::{
@@ -18,8 +22,8 @@ pub const QUEUE_LIMIT: usize = 32;
 const CONCURRENCY: usize = 4;
 
 pub struct Receipt {
-    id: String,
-    value: Result<Value, Error>,
+    pub id: String,
+    pub value: Result<Value, Error>,
 }
 
 struct Work {
@@ -29,6 +33,7 @@ struct Work {
 }
 
 pub struct Batch {
+    pub review: Option<Review>,
     index: Option<Index>,
     waiting: HashMap<String, (Tool, Instant)>,
     queue: Option<Sender<Work>>,
@@ -39,6 +44,7 @@ pub struct Batch {
 impl Batch {
     pub fn new(config: &Launch, run: &str) -> Result<Self, Fault> {
         let mut batch = Self {
+            review: None,
             index: config.archive.as_ref().map(|a| a.index.clone()),
             waiting: HashMap::new(),
             queue: None,
@@ -48,7 +54,7 @@ impl Batch {
         let Some(a) = config.archive.as_ref() else {
             return Ok(batch);
         };
-        if config.model.provider == "mock"
+        if (config.model.provider == "mock" && a.mode == AccessMode::Read)
             || !a
                 .index
                 .can_read(&a.workspace, &a.identity)
@@ -60,6 +66,21 @@ impl Batch {
             Scope::new(&config.cwd, &a.identity, &a.workspace, run)
                 .map_err(|_| Fault::BadRequest)?,
         );
+        if a.mode == AccessMode::Confirm {
+            if !a
+                .index
+                .can_propose(&a.workspace, &a.identity, &config.cwd)
+                .map_err(|_| Fault::Storage)?
+            {
+                return Err(Fault::BadRequest);
+            }
+            batch.review = Some(Review::new(
+                a.index.clone(),
+                a.workspace.clone(),
+                run,
+                scope.clone(),
+            ));
+        }
         let (tx, rx) = bounded::<Work>(QUEUE_LIMIT);
         let (done, results) = bounded(CONCURRENCY);
         batch.queue = Some(tx);
@@ -117,6 +138,8 @@ impl Batch {
             elapsed_ms: None,
             entry_count: None,
             truncated: None,
+            decision: None,
+            operation_id: None,
         };
         if let Some(index) = &self.index {
             index
@@ -134,6 +157,23 @@ impl Batch {
                 }),
             ));
         }
+        if name == "workspace_patch" {
+            let result = self
+                .review
+                .as_mut()
+                .ok_or(Fault::Protocol)?
+                .propose(&id, &body["args"]);
+            return match result {
+                Ok(()) => Ok((Some(tool), None)),
+                Err(error) => Ok((
+                    None,
+                    Some(Receipt {
+                        id,
+                        value: Err(error),
+                    }),
+                )),
+            };
+        }
         self.queue
             .as_ref()
             .unwrap()
@@ -146,6 +186,12 @@ impl Batch {
         Ok((Some(tool), None))
     }
 
+    pub fn record(&mut self, closed: &Closed) -> Result<(), Fault> {
+        let (tool, _) = self.waiting.get_mut(&closed.call).ok_or(Fault::Protocol)?;
+        tool.decision = Some(closed.reason.into());
+        tool.operation_id = closed.operation.clone();
+        Ok(())
+    }
     pub fn finish(&mut self, receipt: Receipt) -> Result<(Option<Tool>, Value), Fault> {
         let (mut tool, started) = self.waiting.remove(&receipt.id).ok_or(Fault::Protocol)?;
         tool.elapsed_ms = Some(started.elapsed().as_millis() as u64);
@@ -167,7 +213,7 @@ impl Batch {
                 }
                 .into();
                 tool.result_code = Some(e.code().into());
-                if matches!(e, Error::Denied | Error::InvalidPath) {
+                if tool.decision.is_none() && matches!(e, Error::Denied | Error::InvalidPath) {
                     tool.path = None;
                 }
                 body["error"] = json!({"code":e.code(),"message":"工作区请求未完成"});
@@ -247,6 +293,7 @@ mod tests {
                 model: QWEN,
                 key: None,
                 archive: Some(Archive {
+                    mode: AccessMode::Read,
                     path: index.tree(&session).unwrap(),
                     pi_id: session.clone(),
                     workspace,

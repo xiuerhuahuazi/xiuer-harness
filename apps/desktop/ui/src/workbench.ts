@@ -1,8 +1,16 @@
-export type Project = { id: string; name: string; path?: string; readable?: boolean };
+export type Project = { id: string; name: string; path?: string; readable?: boolean; practice?: boolean };
+export type Mode = "read" | "confirm";
+export type FileOutcome = "unchanged" | "verified" | "needs_review";
+export type Approval = {
+  approvalId: string; workspaceId: string; toolCallId: string; path: string; expiresAt: number;
+  diff: { firstLine: number; contextBefore: string[]; removed: string[]; added: string[];
+    contextAfter: string[]; oldFinalNewline: boolean; newFinalNewline: boolean };
+};
 export type ToolCall = {
   runId: string;
   toolCallId: string;
-  name: "workspace_list" | "workspace_read";
+  name: "workspace_list" | "workspace_read" | "workspace_patch";
+  decision?: string | null; operationId?: string | null;
   path: string | null;
   status: "running" | "completed" | "cancelled" | "failed" | "interrupted";
   resultCode: string | null;
@@ -24,7 +32,7 @@ export function modelLabel(selection?: Selection) {
 
 export type RunState = {
   runId: string;
-  state: "starting" | "running" | "cancelling" | "cancelled" | "interrupted" | "failed" | "completed";
+  state: "starting" | "running" | "awaiting_approval" | "committing" | "cancelling" | "cancelled" | "interrupted" | "failed" | "completed";
   stopRequested: boolean;
   reason: string | null;
   attempt: number | null;
@@ -40,6 +48,10 @@ export type Message = {
 
 export type Session = {
   selection?: Selection;
+  mode?: Mode;
+  practice?: boolean;
+  pendingApproval?: Approval | null;
+  fileOutcome?: FileOutcome | null;
   historyTruncated?: boolean;
   historyError?: boolean;
   workspaceAvailable?: boolean;
@@ -73,6 +85,9 @@ export interface Workbench {
     consent(allow: boolean): void;
     choose(selection: Selection): void;
     pick(temporary?: boolean): void;
+    practice(): void;
+    mode(value: Mode): void;
+    approval(id: string, decision: "approve" | "reject"): Promise<boolean>;
     reconnect(): void;
     loading: boolean;
     sending: boolean;
@@ -92,6 +107,7 @@ export function runLabel(run?: RunState | null, provider: Selection["provider"] 
   return {
     starting: provider === "mock" ? "正在启动模拟进程…" : "正在启动 Pi SDK…",
     running: provider === "ollama" ? "正在等待本机 Qwen 回复…" : provider === "openai" ? "正在等待 OpenAI 回复…" : "正在模拟回复…",
+    awaiting_approval: "等待你确认文件改动", committing: "正在写入并核对文件…",
     cancelling: "正在停止…",
     completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "已中断",
   }[run.state];

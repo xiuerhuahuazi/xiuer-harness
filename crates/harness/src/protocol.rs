@@ -34,6 +34,7 @@ pub struct Bridge {
     pub truncated: bool,
     expected_pi: Option<String>,
     resume: bool,
+    mode: AccessMode,
     model: Model,
     session: String,
     phase: Phase,
@@ -44,13 +45,14 @@ pub struct Bridge {
     last: Vec<u8>,
     partial: HashSet<String>,
     finished: HashSet<String>,
-    calls: HashMap<String, Value>,
+    calls: HashMap<String, (String, Vec<u8>)>,
     pending: HashSet<String>,
 }
 
 impl Bridge {
     pub fn new(session: &str, model: Model) -> Result<Self, Fault> {
         Ok(Self {
+            mode: AccessMode::Read,
             model,
             history: Vec::new(),
             truncated: false,
@@ -84,6 +86,8 @@ impl Bridge {
     pub fn open(&mut self, archive: Option<&crate::provider::Archive>) -> Value {
         let mut body = json!({"intent":"new","mode":"read","provider":self.model.provider,"model":self.model.model});
         if let Some(archive) = archive {
+            self.mode = archive.mode;
+            body["mode"] = json!(self.mode);
             self.expected_pi = Some(archive.pi_id.clone());
             self.resume = archive.resume;
             if archive.resume {
@@ -178,7 +182,7 @@ impl Bridge {
                 {
                     return Err(Fault::Protocol);
                 }
-                let expected = AccessMode::Read.tools();
+                let expected = self.mode.tools();
                 let active = b["activeTools"].as_array().unwrap();
                 if active.len() != expected.len()
                     || !expected.iter().all(|t| active.iter().any(|a| a == t))
@@ -262,14 +266,12 @@ impl Bridge {
 
     fn request_tool(&mut self, b: &Value) -> Result<Effect, Fault> {
         let call = b["toolCallId"].as_str().unwrap();
-        if !AccessMode::Read
-            .tools()
-            .contains(&b["name"].as_str().unwrap())
-        {
+        if !self.mode.tools().contains(&b["name"].as_str().unwrap()) {
             return Err(Fault::ToolsetMismatch);
         }
+        let digest = xiuer_store::digest(&b.to_string());
         if let Some(previous) = self.calls.get(call) {
-            return if b == previous {
+            return if digest == previous.1 {
                 Ok(Effect::Ignore)
             } else {
                 Err(Fault::Protocol)
@@ -278,14 +280,15 @@ impl Bridge {
         if self.calls.len() >= 1024 || self.pending.len() >= crate::tools::QUEUE_LIMIT {
             return Err(Fault::Protocol);
         }
-        self.calls.insert(call.into(), b.clone());
+        self.calls
+            .insert(call.into(), (b["name"].as_str().unwrap().into(), digest));
         self.pending.insert(call.into());
         Ok(Effect::Tool(b.clone()))
     }
 
     pub fn result(&mut self, body: Value) -> Result<Value, Fault> {
         let call = body["toolCallId"].as_str().ok_or(Fault::Protocol)?;
-        if !self.pending.remove(call) || self.calls[call]["name"] != body["name"] {
+        if !self.pending.remove(call) || body["name"] != self.calls[call].0 {
             return Err(Fault::Protocol);
         }
         Ok(self.frame("tool.result", body))
@@ -409,6 +412,26 @@ mod tests {
             bridge.request_tool(&request),
             Err(Fault::ToolsetMismatch)
         ));
+    }
+
+    #[test]
+    fn a17_repeated_patch_calls_do_not_reopen_a_decision() {
+        let mut bridge = Bridge::new("s", crate::provider::QWEN).unwrap();
+        bridge.phase = Phase::Running;
+        bridge.run = Some("r".into());
+        let mut req = json!({"toolCallId":"p","name":"workspace_patch","args":{"path":"README.md","readToken":"t","oldText":"old","newText":"new"}});
+        assert!(matches!(
+            bridge.request_tool(&req),
+            Err(Fault::ToolsetMismatch)
+        ));
+        bridge.mode = AccessMode::Confirm;
+        assert!(matches!(bridge.request_tool(&req), Ok(Effect::Tool(_))));
+        assert!(matches!(bridge.request_tool(&req), Ok(Effect::Ignore)));
+        bridge.result(json!({"toolCallId":"p","name":"workspace_patch","ok":false,"error":{"code":"DENIED","message":"test"}})).unwrap();
+        assert!(matches!(bridge.request_tool(&req), Ok(Effect::Ignore)));
+        req["args"]["newText"] = json!("different");
+        assert!(matches!(bridge.request_tool(&req), Err(Fault::Protocol)));
+        assert!(bridge.pending.is_empty());
     }
 
     #[test]

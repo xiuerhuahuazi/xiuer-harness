@@ -65,13 +65,14 @@ export function Details({ readable, project, session, close, stop, dragRegion, p
       </dl>
       <h3>本机状态</h3>
       <dl>
-        <div><dt>工作区权限</dt><dd>默认只读</dd></div>
+        <div><dt>工作区权限</dt><dd>{session.mode === "confirm" ? "逐次确认" : "默认只读"}</dd></div>
         <div><dt>{local ? "模型" : "引擎适配器"}</dt><dd>{local ? modelLabel(session.selection) : "未启动"}</dd></div>
         {local && <div><dt>任务状态</dt><dd>{runLabel(session.run, session.selection?.provider)}</dd></div>}
-        <div><dt>文件工具</dt><dd>{session.workspaceAvailable === false ? "目录不可用" : readable ? "列目录、读文本" : "未授权"}</dd></div>
+        <div><dt>文件工具</dt><dd>{session.workspaceAvailable === false ? "目录不可用" : session.mode === "confirm" ? "读取、提议修改" : readable ? "列目录、读文本" : "未授权"}</dd></div>
       </dl>
       <p>{online ? "已选择 OpenAI API。确认发送后，对话和读取结果可能发送至 OpenAI 并产生费用。"
         : session.selection?.provider === "ollama" ? "当前会话通过本机 Ollama 运行。首次加载模型可能需要一些时间。"
+        : session.practice ? "练习文件保存在本机临时目录。清除本机会话不会删除练习文件，系统可能清理临时目录。"
         : local ? "模拟进程不读取项目文件，也不会连接在线模型。"
         : "当前为离线预览。项目和回复均为示例，未打开本机目录，也不会向模型发送内容。"}</p>
       {!!session.tools?.length && <>

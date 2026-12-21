@@ -1,8 +1,10 @@
-//! The picker supplies the only absolute path. Model paths remain relative to an
-//! identity checked on every call. No write operations or discovery on startup.
+//! Model paths remain relative to a root identity checked on every call.
+//! Only a separate, Rust-created temporary practice project can accept patches.
+mod patch;
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod platform;
+pub use patch::{Diff, Patch, create_practice, is_practice};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -27,6 +29,16 @@ pub enum Error {
     Conflict,
     Io,
     Cancelled,
+    EmptyText,
+    MixedEol,
+    StaleRead,
+    NoMatch,
+    Ambiguous,
+    NoChange,
+    Busy,
+    Limit,
+    Expired,
+    Review,
 }
 impl Error {
     pub fn code(self) -> &'static str {
@@ -39,6 +51,16 @@ impl Error {
             Self::Conflict => "CONFLICT",
             Self::Io => "IO_ERROR",
             Self::Cancelled => "CANCELLED",
+            Self::EmptyText => "EMPTY_TEXT",
+            Self::MixedEol => "MIXED_EOL",
+            Self::StaleRead => "STALE_READ",
+            Self::NoMatch => "NO_MATCH",
+            Self::Ambiguous => "AMBIGUOUS_MATCH",
+            Self::NoChange => "NO_CHANGE",
+            Self::Busy => "WRITE_BUSY",
+            Self::Limit => "WRITE_LIMIT",
+            Self::Expired => "APPROVAL_EXPIRED",
+            Self::Review => "REVIEW_REQUIRED",
         }
     }
 }
@@ -219,6 +241,12 @@ pub struct Document {
     pub text: String,
     pub sha256: String,
     pub read_token: String,
+    #[serde(skip)]
+    identity: String,
+    #[serde(skip)]
+    bom: bool,
+    #[serde(skip)]
+    readonly: bool,
 }
 
 pub struct Scope {
@@ -387,7 +415,7 @@ impl Scope {
             .clone()
             .chain_update(path)
             .chain_update([0])
-            .chain_update(id)
+            .chain_update(&id)
             .chain_update([0])
             .chain_update(&sha256)
             .finalize());
@@ -395,6 +423,9 @@ impl Scope {
             text: text.strip_prefix('\u{feff}').unwrap_or(text).to_owned(),
             sha256,
             read_token,
+            identity: id,
+            readonly: before.permissions().readonly(),
+            bom: bytes.starts_with(b"\xef\xbb\xbf"),
         })
     }
 

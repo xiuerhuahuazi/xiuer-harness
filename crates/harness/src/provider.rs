@@ -75,6 +75,7 @@ pub(crate) struct Launch {
 }
 
 pub(crate) struct Archive {
+    pub mode: crate::AccessMode,
     pub path: PathBuf,
     pub pi_id: String,
     pub workspace: String,

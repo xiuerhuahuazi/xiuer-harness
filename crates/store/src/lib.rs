@@ -1,4 +1,5 @@
 //! Rust owns the index. Only the adapter interprets Pi's JSONL tree.
+mod approvals;
 mod paths;
 mod tools;
 pub use tools::Tool;
@@ -53,6 +54,7 @@ pub struct Workspace {
     pub identity: String,
     pub name: String,
     pub readable: bool,
+    pub practice: bool,
 }
 
 pub struct Session {
@@ -120,7 +122,18 @@ impl Index {
         }
         // Never replay a stale task. Preserve the accepted request ID and any review barrier.
         let tx = db.transaction()?;
+        let legacy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tool_calls' AND sql NOT LIKE '%workspace_patch%')",[],|r|r.get(0))?;
+        if legacy {
+            tx.execute_batch("ALTER TABLE tool_calls RENAME TO old_tool_calls;")?;
+        }
         tx.execute_batch(include_str!("readonly.sql"))?;
+        if legacy {
+            tx.execute_batch(
+                "INSERT INTO tool_calls SELECT * FROM old_tool_calls; DROP TABLE old_tool_calls;",
+            )?;
+            tx.execute_batch(include_str!("readonly.sql"))?;
+        }
+        tx.execute_batch(include_str!("approvals.sql"))?;
         let at = now()?;
         tx.execute(
             "UPDATE sessions SET revision=revision+1, updated_at=? WHERE id IN
@@ -170,7 +183,8 @@ impl Index {
         let mut query = db.prepare(
             "SELECT id,root,identity,name,EXISTS(
                 SELECT 1 FROM workspace_access WHERE workspace_id=w.id AND identity=w.identity
-             ) FROM workspaces w ORDER BY opened_at DESC,rowid DESC",
+             ),EXISTS(SELECT 1 FROM practice_projects WHERE workspace_id=w.id AND identity=w.identity)
+             FROM workspaces w ORDER BY opened_at DESC,rowid DESC",
         )?;
         Ok(query
             .query_map([], |r| {
@@ -180,6 +194,7 @@ impl Index {
                     identity: r.get(2)?,
                     name: r.get(3)?,
                     readable: r.get(4)?,
+                    practice: r.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)

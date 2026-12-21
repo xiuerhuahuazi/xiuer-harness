@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { matchesBridgeV1 } from "./index.js";
-import type { ToolReply } from "./provider.js";
+import type { Edit, ToolReply } from "./provider.js";
 import { hostFrames } from "./wire.js";
 
 // Remove the one-use launch variable before the SDK or any provider module loads.
@@ -14,7 +14,8 @@ let tree: ReturnType<typeof import("./history.js").openTree>;
 let identity: { epoch: string; sessionId: string };
 let session: Awaited<ReturnType<typeof import("./provider.js").openProvider>>;
 let active: { id: string; abort: AbortController } | undefined;
-const pending = new Map<string, { name: string; resolve: (value: ToolReply) => void; reject: (error: Error) => void }>();
+const reads = new Map<string, string>();
+const pending = new Map<string, { name: string; path: string; resolve: (value: ToolReply) => void; reject: (error: Error) => void }>();
 let drained: (() => void) | undefined;
 let seq = 1;
 
@@ -28,13 +29,14 @@ function send(kind: string, body: object, runId?: string) {
   process.stdout.write(JSON.stringify(frame) + "\n");
 }
 
-function requestTool(name: string, path: string): Promise<ToolReply> {
+function requestTool(name: string, path: string, edit?: Edit): Promise<ToolReply> {
   if (!active || active.abort.signal.aborted) throw new Error("CANCELLED");
   const toolCallId = randomUUID();
   const runId = active.id;
   return new Promise((resolve, reject) => {
-    pending.set(toolCallId, { name, resolve, reject });
-    send("tool.request", { toolCallId, name, args: { path } }, runId);
+    pending.set(toolCallId, { name, path, resolve, reject });
+    const args = edit ? { path, ...edit, readToken: reads.get(path) ?? "unread" } : { path };
+    send("tool.request", { toolCallId, name, args }, runId);
   });
 }
 
@@ -44,14 +46,14 @@ async function main() {
     const { kind, runId, body } = frame;
     switch (kind) {
       case "session.open": {
-        if (body.mode !== "read"
+        if ((body.mode !== "read" && body.mode !== "confirm")
           || typeof body.provider !== "string" || typeof body.model !== "string") fail();
         identity = { epoch: frame.epoch, sessionId: frame.sessionId };
         const { openProvider, ProviderFailure } = await import("./provider.js");
         try {
           const { openTree } = await import("./history.js");
           tree = openTree(frame);
-          session = await openProvider({ cwd, agentDir, provider: body.provider, model: body.model, key, requestTool,
+          session = await openProvider({ cwd, agentDir, provider: body.provider, model: body.model, key, requestTool, confirm: body.mode === "confirm",
             manager: tree?.manager, inspect });
           for (const item of tree?.items ?? []) send("history.item", item);
           send("session.ready", { ...session.ready, historyTruncated: tree?.historyTruncated ?? false });
@@ -65,6 +67,7 @@ async function main() {
       case "run.start": {
         if (inspect || active || !runId || typeof body.text !== "string" || !body.text.trim()
           || Buffer.byteLength(body.text) > 32768) fail();
+        reads.clear();
         active = { id: runId, abort: new AbortController() };
         send("run.started", {}, runId);
         void session.run(body.text, active.abort.signal, (kind, body) => send(kind, body, runId))
@@ -76,6 +79,7 @@ async function main() {
             }
             if (pending.size) fail();
             active = undefined;
+            reads.clear();
             if (result.outcome === "completed" && tree) {
               try { tree.commit(); }
               catch { return send("run.settled", { outcome: "failed", error: { code: "IO_ERROR", message: "保存会话失败" } }, runId); }
@@ -93,10 +97,13 @@ async function main() {
         if (!pending.size) drained?.();
         if (active.abort.signal.aborted || !body.ok) {
           const code = (body.error as { code: string } | undefined)?.code;
+          if (call.name === "workspace_read" || code === "CONFLICT" || code === "STALE_READ") reads.delete(call.path);
           call.reject(new Error(active.abort.signal.aborted ? "CANCELLED" : code));
         } else {
           // The bridge validated this result. Never put the run-bound token into Pi history.
-          const { readToken: _token, ...data } = body.result as Record<string, unknown>;
+          const { readToken, ...data } = body.result as Record<string, unknown>;
+          if (call.name === "workspace_read" && typeof readToken === "string") reads.set(call.path, readToken);
+          if (call.name === "workspace_patch") reads.delete(call.path);
           call.resolve({ content: [{ type: "text", text: JSON.stringify(data) }], details: null });
         }
         break;

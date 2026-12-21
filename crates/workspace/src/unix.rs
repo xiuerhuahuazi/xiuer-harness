@@ -81,3 +81,50 @@ pub fn local_volume(dir: &File) -> io::Result<bool> {
     // SAFETY: fstatfs succeeded.
     Ok(unsafe { stats.assume_init() }.f_flags & libc::MNT_LOCAL as u32 != 0)
 }
+
+fn leaf(path: &Path) -> io::Result<CString> {
+    Ok(CString::new(
+        path.file_name()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .as_bytes(),
+    )?)
+}
+
+// Keep staging, replacement and cleanup anchored to the same verified directory.
+pub fn stage(parent: &File, path: &Path) -> io::Result<File> {
+    let name = leaf(path)?;
+    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    // SAFETY: The descriptor and NUL-terminated name are live for the call.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags,
+            0o600 as libc::c_int,
+        )
+    };
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Successful openat transferred a new owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+pub fn replace(parent: &File, from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (leaf(from)?, leaf(to)?);
+    let fd = parent.as_raw_fd();
+    // SAFETY: Both names are live single components under the held directory.
+    if unsafe { libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub fn discard(parent: &File, path: &Path) -> io::Result<()> {
+    let name = leaf(path)?;
+    // SAFETY: name and parent remain live until unlinkat returns.
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}

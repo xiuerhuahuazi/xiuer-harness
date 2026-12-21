@@ -82,3 +82,16 @@ pub fn local_drive(path: &Path) -> bool {
         DRIVE_FIXED | DRIVE_REMOVABLE
     )
 }
+
+// The caller pins each parent directory without FILE_SHARE_DELETE.
+pub fn stage(_: &File, path: &Path) -> io::Result<File> {
+    File::create_new(path)
+}
+
+pub fn replace(_: &File, from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+pub fn discard(_: &File, path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}

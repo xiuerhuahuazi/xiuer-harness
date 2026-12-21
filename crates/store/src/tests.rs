@@ -233,6 +233,8 @@ fn upgrading_v1_preserves_ungranted_projects_and_interrupts_unfinished_tools() {
         elapsed_ms: None,
         entry_count: None,
         truncated: None,
+        decision: None,
+        operation_id: None,
     };
     index.start_tool(&tool, "filtered").unwrap();
     assert!(index.start_tool(&tool, "filtered").is_err());
@@ -246,4 +248,90 @@ fn upgrading_v1_preserves_ungranted_projects_and_interrupts_unfinished_tools() {
     index.clear(B).unwrap();
     assert!(index.tools(B).unwrap().is_empty());
     assert_eq!(index.sessions().unwrap().len(), 1);
+}
+
+#[test]
+fn t06_tool_history_survives_upgrade_and_a_picker_is_not_a_practice_grant() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    let root = xiuer_workspace::create_practice().unwrap();
+    let key = identity(&root).unwrap();
+    index.remember("picked", &root, "picked").unwrap();
+    index.authorize("picked", &key).unwrap();
+    {
+        let db = index.connection().unwrap();
+        db.execute_batch(
+            "DROP TABLE tool_calls; DROP TABLE approvals; DROP TABLE practice_projects;",
+        )
+        .unwrap();
+        db.execute_batch(&include_str!("readonly.sql").replace(",'workspace_patch'", ""))
+            .unwrap();
+        db.execute_batch("INSERT INTO tool_calls(run_id,call_id,name,args_digest,status)
+            VALUES('run','c','workspace_read',X'01','completed'),('run','d','workspace_list',X'02','running')").unwrap();
+    }
+    drop(index);
+    for _ in 0..2 {
+        let index = dir.open();
+        assert!(!index.can_propose("picked", &key, &root).unwrap());
+        assert!(index.can_read("picked", &key).unwrap());
+        let tools = index.tools(A).unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].tool_call_id, "c");
+        assert_eq!(tools[0].status, "completed");
+        assert_eq!(tools[1].status, "interrupted");
+        assert_eq!(tools[1].result_code.as_deref(), Some("RESTART"));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn restart_revokes_pending_approvals_and_blocks_unverified_intents_without_replay() {
+    let dir = Sandbox::new();
+    let index = dir.open();
+    let p = index.practice("w").unwrap();
+    assert!(index.can_propose("w", &p.identity, &p.root).unwrap());
+    index.create(A, "w", A, "mock", "sdk-fixture").unwrap();
+    index.begin(A, "run", "req", "epoch", "test", 1).unwrap();
+    let scope = xiuer_workspace::Scope::new(&p.root, &p.identity, "w", "run").unwrap();
+    let token = scope.read("README.md").unwrap().read_token;
+    let patch = scope
+        .propose("README.md", &token, "npm start", "change-sentinel")
+        .unwrap();
+    index.ask("pending", "run", "first", &patch, 1).unwrap();
+    index.ask("granted", "run", "second", &patch, 2).unwrap();
+    index
+        .resolve("granted", "run", "approved", Some("operation"))
+        .unwrap();
+    assert!(
+        index
+            .resolve("granted", "run", "approved", Some("duplicate"))
+            .is_err()
+    );
+    let file = index.root.join("index.sqlite3");
+    drop(index);
+    let index = dir.open();
+    assert_eq!(
+        index.resolve("pending", "run", "approved", Some("late")),
+        Err(Error::Missing)
+    );
+    assert_eq!(
+        index.file_outcome("run").unwrap().as_deref(),
+        Some("needs_review")
+    );
+    assert_eq!(index.can_clear(A), Err(Error::Review));
+    assert!(!index.can_propose("w", &p.identity, &p.root).unwrap());
+    assert_eq!(
+        scope.read("README.md").unwrap().text,
+        "## 启动\nnpm start\n"
+    );
+    drop(index);
+    for secret in ["change-sentinel", "npm start", &token] {
+        assert!(
+            !fs::read(&file)
+                .unwrap()
+                .windows(secret.len())
+                .any(|b| b == secret.as_bytes())
+        );
+    }
+    fs::remove_dir_all(p.root).unwrap();
 }

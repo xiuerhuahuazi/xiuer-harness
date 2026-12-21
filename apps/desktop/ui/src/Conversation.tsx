@@ -25,7 +25,7 @@ export function Conversation({
   const online = session.selection?.provider === "openai";
   const ollama = session.selection?.provider === "ollama";
   const locked = !!(session.historyError || session.workspaceAvailable === false || playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
-  const stopTitle = online || ollama ? "停止任务" : "停止模拟";
+  const stopTitle = online || ollama || session.practice ? "停止任务" : "停止模拟";
   const composing = useRef(false);
 
   useEffect(() => {
@@ -45,7 +45,9 @@ export function Conversation({
       {empty ? (
         <div className="welcome">
           <img src="/flight.svg" alt="" width="232" height="112" />
-          <h1>{session.historyError ? "无法恢复会话" : session.run?.state === "interrupted" ? "上次任务已中断" : "今天想做点什么？"}</h1>
+          <h1>{session.practice && session.workspaceAvailable && !session.historyError ? "试一次文件审批" : session.historyError ? "无法恢复会话" : session.run?.state === "interrupted" ? "上次任务已中断" : "今天想做点什么？"}</h1>
+          {session.practice && session.workspaceAvailable && <p className="practice-hint">临时目录中已准备好 README.md。{session.mode === "confirm"
+            ? "发送下方示例任务，查看差异后再决定是否写入。" : "切换到「逐次确认」即可练习修改。"}</p>}
           {session.run?.reason && <p className="empty-reason">{session.run.reason}</p>}
         </div>
       ) : (
@@ -74,6 +76,8 @@ export function Conversation({
               {message.role === "user" && <ToolCards tools={tools.filter(t => t.runId === message.runId)} />}
               </Fragment>
             ))}
+            {session.fileOutcome === "verified" && <div className="file-verified" role="status"><Icon name="shield" size={16} />改动已写入，磁盘核验通过</div>}
+            {session.fileOutcome === "needs_review" && <div className="history-warning" role="alert">文件结果待核对，已停用修改。</div>}
             {active && <p className="progress" role="status">{local ? runLabel(session.run, session.selection?.provider) : "正在模拟回复…"}</p>}
             {!active && session.run?.reason && <div className="outcome" role="status">
               {session.run.reason}
@@ -96,6 +100,9 @@ export function Conversation({
         {session.historyError && <p className="history-warning" role="alert">
           无法核对本机历史，已暂停发送。请检查历史目录或新建会话。
         </p>}
+        {active && session.pendingApproval && <button className="resume show-approval" onClick={details}>
+          <Icon name="edit" size={16} />查看待确认的差异<Icon name="right" size={14} />
+        </button>}
         {playing && !active && (
           <button className="resume" onClick={resume}>返回运行中会话<Icon name="right" size={14} /></button>
         )}
@@ -119,7 +126,14 @@ export function Conversation({
             <button className="mode" onClick={local ? settings : details} title={local ? "模型与授权" : "查看会话详情"}>
               <Icon name={ollama ? "laptop" : "layers"} size={17} />{modelLabel(session.selection)}{local && <Icon name="down" size={13} />}
             </button>
-            <span className="mode"><Icon name="shield" size={16} />只读</span>
+            {local && session.practice && session.selection?.model !== "fixture-v1"
+              ? <button type="button" className="mode access-mode" aria-pressed={session.mode === "confirm"}
+                disabled={!!(playing || local.updating || local.loading || local.sending || session.workspaceAvailable === false)}
+                title={session.mode === "confirm" ? "切换到只读" : "切换到逐次确认"}
+                onClick={() => local.mode(session.mode === "confirm" ? "read" : "confirm")}>
+                <Icon name="shield" size={16} />{session.mode === "confirm" ? "逐次确认" : "只读"}
+              </button>
+              : <span className="mode"><Icon name="shield" size={16} />只读</span>}
             {active ? (
               <button className="send" onClick={stop} disabled={session.run?.stopRequested}
                 title={stopTitle} aria-label={stopTitle}>

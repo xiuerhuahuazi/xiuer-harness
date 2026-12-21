@@ -10,7 +10,8 @@ fn main() {
 
     // Explicit developer-only check. Normal cargo test never contacts a model service.
     let read = std::env::args().any(|arg| arg == "--local-qwen-read");
-    let local_qwen = read || std::env::args().any(|arg| arg == "--local-qwen");
+    let approval = std::env::args().any(|arg| arg == "--local-qwen-approval");
+    let local_qwen = read || approval || std::env::args().any(|arg| arg == "--local-qwen");
     assert!(!local_qwen || std::env::var_os("CI").is_none());
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target")
@@ -52,8 +53,31 @@ fn main() {
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    smoke(window, &reopen, local_qwen, marker.as_deref())
+                    smoke(window, &reopen, local_qwen, marker.as_deref(), approval)
                 }));
+                // Release this test's runtime before exiting the event loop. Do not
+                // reopen its data directory while a WebView can still own the lock.
+                let state = handle.state::<Mutex<Option<DesktopRuntime>>>();
+                let host = state.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(host) = &host {
+                    for p in host
+                        .index
+                        .workspaces()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|p| p.practice)
+                    {
+                        if host
+                            .index
+                            .can_propose(&p.id, &p.identity, &p.root)
+                            .unwrap_or(false)
+                        {
+                            let _ = fs::remove_file(p.root.join("README.md"));
+                            let _ = fs::remove_dir(p.root);
+                        }
+                    }
+                }
+                drop(host);
                 handle.exit(i32::from(result.is_err()));
             });
             Ok(())
@@ -66,6 +90,12 @@ fn main() {
         fs::remove_dir_all(project).unwrap();
     }
     assert_eq!(status, 0);
+    if approval {
+        println!(
+            "PASS  Local Qwen practice, exact preview, one approval, disk verification and restart."
+        );
+        return;
+    }
     if read {
         println!(
             "PASS  Workbench, local Qwen list and read, random marker, tool cards and restart."
@@ -89,6 +119,7 @@ fn smoke(
     data: &std::path::Path,
     local_qwen: bool,
     marker: Option<&str>,
+    approval: bool,
 ) {
     use std::{
         sync::mpsc,
@@ -111,7 +142,7 @@ fn smoke(
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(if local_qwen { 90 } else { 15 }),
+                start.elapsed() < Duration::from_secs(if local_qwen { 150 } else { 20 }),
                 "waiting for {query}"
             );
             thread::sleep(Duration::from_millis(35));
@@ -148,6 +179,125 @@ fn smoke(
     };
     let send = ".send[aria-label=\"发送\"]";
     let stop = ".send[aria-label=\"停止模拟\"]";
+    let practice = || {
+        click(".practice-project");
+        wait(
+            "document.querySelector('.access-mode')?.textContent.includes('只读') && !document.querySelector('.user')",
+        );
+        if approval {
+            click(".toolbar button.mode");
+            click("[data-provider=\"ollama\"]");
+            wait("document.querySelector('.ollama-note')?.textContent.includes('127.0.0.1:11434')");
+            click("dialog [aria-label=\"关闭\"]");
+            wait(
+                "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B')",
+            );
+        }
+        click(".access-mode");
+        wait("document.querySelector('.access-mode')?.textContent.includes('逐次确认')");
+        click(".suggestions button");
+        wait(if approval {
+            "document.querySelector('textarea')?.value === '请先使用 workspace_read 读取 README.md，再调用 workspace_patch，把唯一一处 npm start 改成 npm run dev。oldText 只填 npm start，newText 只填 npm run dev。只提议这一次，等待工具返回后简短说明结果。'"
+        } else {
+            "document.querySelector('textarea')?.value === '把 README.md 中的 npm start 改成 npm run dev。'"
+        });
+        let started = Instant::now();
+        click(send);
+        wait(
+            "document.querySelector('.approval .diff-row.remove') || document.querySelector('.outcome')",
+        );
+        let state = window.state::<std::sync::Mutex<Option<DesktopRuntime>>>();
+        let (id, file) = {
+            let host = state.lock().unwrap();
+            let host = host.as_ref().unwrap();
+            let id = host.sessions.active().unwrap();
+            let view = host.sessions.snapshot(&id).unwrap();
+            let project = host
+                .index
+                .workspaces()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.practice && p.id == view.workspace_id)
+                .unwrap();
+            assert!(
+                host.index
+                    .can_propose(&project.id, &project.identity, &project.root)
+                    .unwrap()
+            );
+            assert_eq!(
+                view.selection.provider,
+                if approval { "ollama" } else { "mock" }
+            );
+            let diff = &view.pending_approval.as_ref().unwrap().diff;
+            assert_eq!(view.pending_approval.as_ref().unwrap().path, "README.md");
+            assert_eq!(diff.removed, ["npm start"]);
+            assert_eq!(diff.added, ["npm run dev"]);
+            assert_eq!(diff.context_before, ["## 启动"]);
+            (id, project.root.join("README.md"))
+        };
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "## 启动\nnpm start\n"
+        );
+        wait(
+            r#"document.querySelector('.approval .remove code')?.textContent === 'npm start' && document.querySelector('.approval .add code')?.textContent === 'npm run dev' && document.activeElement !== document.querySelector('[data-decision="approve"]')"#,
+        );
+        if !approval {
+            window
+                .eval("document.body.dataset.beforeRestart = 'yes'; location.reload()")
+                .unwrap();
+            wait(
+                "!document.body?.dataset.beforeRestart && document.querySelector('.approval .diff-row.add')",
+            );
+        }
+        click("[data-decision=\"approve\"]");
+        wait(
+            "!document.querySelector('.progress') && !document.querySelector('.approval') && document.querySelector('.file-verified')",
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "## 启动\nnpm run dev\n"
+        );
+        let check = || {
+            let host = state.lock().unwrap();
+            let view = host.as_ref().unwrap().sessions.snapshot(&id).unwrap();
+            assert_eq!(view.run.unwrap().state, "completed");
+            assert_eq!(view.file_outcome.as_deref(), Some("verified"));
+            assert!(view.pending_approval.is_none());
+            assert_eq!(
+                view.tools
+                    .iter()
+                    .filter(
+                        |t| t.name == "workspace_patch" && t.result_code.as_deref() == Some("OK")
+                    )
+                    .count(),
+                1
+            );
+            assert!(
+                view.tools
+                    .iter()
+                    .any(|t| t.name == "workspace_read" && t.path.as_deref() == Some("README.md"))
+            );
+        };
+        check();
+        println!(
+            "Practice verified in {:.2}s",
+            started.elapsed().as_secs_f64()
+        );
+        restart();
+        wait(
+            "!document.body?.dataset.beforeRestart && document.querySelector('.access-mode')?.textContent.includes('只读') && document.querySelector('.file-verified') && !document.querySelector('.approval')",
+        );
+        check();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "## 启动\nnpm run dev\n"
+        );
+    };
+    if approval {
+        practice();
+        return;
+    }
     if let Some(code) = marker {
         wait(
             "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && !document.querySelector('.user')",
@@ -362,4 +512,6 @@ fn smoke(
     wait(
         "document.querySelector('.clear-history') && !document.querySelector('.clear-history').disabled",
     );
+    click("[aria-label=\"关闭详情\"]");
+    practice();
 }

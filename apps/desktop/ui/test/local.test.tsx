@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ApprovalPanel } from "../src/ApprovalPanel";
+import { ToolCards } from "../src/ToolCards";
 import { App } from "../src/App";
 import { advance, LocalClient, type Change, type Snapshot, type nativeBridge } from "../src/local";
 import type { RunState } from "../src/workbench";
@@ -32,6 +34,9 @@ function bridge(overrides: Partial<typeof nativeBridge>): typeof nativeBridge {
     async decide() { throw new Error("unexpected consent"); },
     async clear() { throw new Error("unexpected clear"); },
     async pick() { return null; },
+    async practice() { throw new Error("unexpected practice project"); },
+    async focus() { return null; },
+    async approval() { throw new Error("unexpected decision"); },
     async open() { return blank; },
     async snapshot() { return blank; },
     async subscribe() { return null; },
@@ -315,4 +320,59 @@ test("workspace calls update one card per run, keep their result on restore and 
     assert.match(html, /列出目录.*项目根目录.*200 项 · 已截断.*14 ms.*读取文件.*路径已隐藏.*访问被拒绝/);
     assert.doesNotMatch(html, /readToken|sha256/);
   }
+});
+
+const patch = { runId: "r", toolCallId: "p", name: "workspace_patch", path: "README.md", status: "running",
+  resultCode: null, elapsedMs: null, entryCount: null, truncated: null } as const;
+const approval = {
+  approvalId: "decision", toolCallId: "p", workspaceId: "example", path: patch.path, expiresAt: Date.now() + 300000,
+  diff: { firstLine: 2, contextBefore: ["## 启动"], removed: ["npm start"], added: ["<script>approve()</script>"],
+    contextAfter: [], oldFinalNewline: true, newFinalNewline: false },
+};
+const request: Change = { ...final, revision: 3, type: "approval.requested", data: approval };
+const confirm: Snapshot = { ...before, mode: "confirm", tools: [patch] };
+
+test("A14 only a matching pending patch renders plain text and only reconciliation reports disk success", () => {
+  assert.equal(advance(before, request), null);
+  assert.equal(advance({ ...confirm, workspaceId: "other" }, request), null);
+  assert.equal(advance({ ...confirm, tools: [] }, request), null);
+  const pending = advance(confirm, request)!;
+  assert.equal(pending.run?.state, "awaiting_approval");
+  const html = renderToStaticMarkup(<ApprovalPanel item={pending.pendingApproval!} project="练习"
+    decide={async () => true} close={() => {}} stop={() => {}} />);
+  assert.match(html, /练习.*README\.md.*## 启动.*npm start.*&lt;script&gt;.*移除文件末尾换行.*停止任务.*拒绝本次.*批准一次/);
+  assert.doesNotMatch(html, /<script|autofocus/i);
+  const close: Change = { ...final, revision: 4, type: "approval.closed", data: { approvalId: "decision", reason: "approved" } };
+  assert.equal(advance(pending, { ...close, data: { ...close.data, approvalId: "other" } }), null);
+  const writing = advance(pending, close)!;
+  assert.equal(writing.run?.state, "committing");
+  assert.equal(writing.pendingApproval, null);
+  assert.notEqual(writing.fileOutcome, "verified");
+  const settled = advance(writing, { ...final, type: "file.reconciled", data: {
+    operationId: "op", path: patch.path, fileOutcome: "verified", checkedAt: "2026-01-01T00:00:00Z" } })!;
+  assert.equal(settled.fileOutcome, "verified");
+  const history = renderToStaticMarkup(<ToolCards tools={[{...patch, status: "failed", decision: "approved", resultCode: "CONFLICT"}]} />);
+  assert.match(history, /已批准 · 项目或文件已改变/);
+  assert.doesNotMatch(history, /写入已核验/);
+});
+
+test("A15 leaving invalidates the old panel before a new session is shown", async () => {
+  const focuses: string[] = [];
+  const decisions: string[] = [];
+  const client = new LocalClient(bridge({
+    async list() { return { projects: [project], sessionIds: ["a", "b"], activeSessionId: "a", available: true, defaultModel, grants: [] }; },
+    async snapshot(id) { return id === "a" ? advance(confirm, request)! : { ...blank, sessionId: "b" }; },
+    async focus(id) { focuses.push(id); return null; },
+    async approval(id) { decisions.push(id); return { accepted: true }; },
+  }));
+  await client.restore();
+  const current = client.snapshot();
+  assert.equal(current.session.pendingApproval?.approvalId, "decision");
+  assert.equal(await current.local!.approval("stale", "approve"), false);
+  current.select("b");
+  assert.equal(await current.local!.approval("decision", "approve"), false);
+  assert.deepEqual(focuses, ["a", "b"]);
+  assert.equal(client.snapshot().session.id, "b");
+  assert.equal(await current.local!.approval("decision", "approve"), false);
+  assert.deepEqual(decisions, []);
 });

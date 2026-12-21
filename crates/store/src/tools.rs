@@ -15,6 +15,8 @@ pub struct Tool {
     pub elapsed_ms: Option<u64>,
     pub entry_count: Option<usize>,
     pub truncated: Option<bool>,
+    pub decision: Option<String>,
+    pub operation_id: Option<String>,
 }
 
 impl Index {
@@ -68,8 +70,8 @@ impl Index {
     pub fn tools(&self, session: &str) -> Result<Vec<Tool>> {
         let db = self.connection()?;
         let mut stmt=db.prepare(
-            "SELECT run_id,call_id,name,relative_path,status,result_code,elapsed_ms,entry_count,truncated
-            FROM tool_calls t JOIN runs r ON t.run_id=r.id WHERE r.session_id=? ORDER BY t.rowid")?;
+            "SELECT t.run_id,t.call_id,name,relative_path,status,result_code,elapsed_ms,entry_count,truncated,a.decision,a.operation_id
+            FROM tool_calls t JOIN runs r ON t.run_id=r.id LEFT JOIN approvals a ON a.run_id=t.run_id AND a.call_id=t.call_id WHERE r.session_id=? ORDER BY t.rowid")?;
         Ok(stmt
             .query_map([session], |r| {
                 Ok(Tool {
@@ -82,6 +84,8 @@ impl Index {
                     elapsed_ms: r.get(6)?,
                     entry_count: r.get(7)?,
                     truncated: r.get(8)?,
+                    decision: r.get(9)?,
+                    operation_id: r.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)

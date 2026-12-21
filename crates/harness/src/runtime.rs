@@ -1,4 +1,5 @@
 use crate::{
+    approval::{Closed, Review},
     protocol::{Bridge, Effect, id},
     provider::{Launch, MOCK, Model},
     tools::{Batch, Receipt},
@@ -50,6 +51,9 @@ pub enum Outcome {
 pub enum Event {
     Started,
     Tool(xiuer_store::Tool),
+    Approval(Box<crate::Approval>),
+    ApprovalClosed { id: String, reason: &'static str },
+    Reconciled(crate::FileResult),
     Retrying { attempt: u64, delay_ms: u64 },
     Delta { message_id: String, text: String },
     Final { message_id: String, text: String },
@@ -71,6 +75,8 @@ enum Control {
         Sender<Result<Run, Fault>>,
     ),
     Invalidate(Vec<String>, Sender<()>),
+    Decision(String, String, bool, Sender<bool>),
+    Focus(String, Sender<()>),
     Cancel(String, Sender<bool>),
     Shutdown,
 }
@@ -130,6 +136,22 @@ impl Runtime {
                 archive: None,
             },
         )
+    }
+
+    pub fn decide_approval(&self, window: &str, id: &str, approve: bool) -> bool {
+        let (tx, rx) = bounded(1);
+        self.controls
+            .send(Control::Decision(window.into(), id.into(), approve, tx))
+            .is_ok()
+            && rx.recv().unwrap_or(false)
+    }
+
+    pub fn focus(&self, session: &str) -> Result<(), Fault> {
+        let (tx, rx) = bounded(1);
+        self.controls
+            .send(Control::Focus(session.into(), tx))
+            .map_err(|_| Fault::Unavailable)?;
+        rx.recv().map_err(|_| Fault::Unavailable)
     }
 
     pub(crate) fn invalidate(&self, sessions: Vec<String>) -> Result<(), Fault> {
@@ -230,6 +252,7 @@ impl Drop for Runtime {
 
 struct Job {
     tools: Batch,
+    reconciled: Option<Receipt>,
     id: String,
     pending: Option<String>,
     events: Sender<Event>,
@@ -269,17 +292,25 @@ impl Driver {
     fn serve(mut self, controls: Receiver<Control>, launch: impl Fn(Model) -> io::Result<Command>) {
         let offline = never();
         let idle = never();
+        let no_check = never();
         let mut stalled_since = None;
         loop {
             if self.deadline.is_some_and(|time| Instant::now() >= time) {
                 self.interrupt(Fault::Timeout);
             }
+            if self.expired()
+                && let Err(fault) = self.dismiss("expired")
+            {
+                self.interrupt(fault);
+            }
             // Backpressure the reader, never the controls. Reserve Cancelling and Finished.
             // During cancellation the bridge ignores progress and drains to the receipt.
-            let full = self
-                .job
-                .as_ref()
-                .is_some_and(|job| !job.stopping && job.events.len() >= QUEUE - 2);
+            let full = self.job.as_ref().is_some_and(|job| {
+                // A review can emit two events from one frame, and needs room
+                // to close the panel and reconcile a file before stopping.
+                let reserve = if job.tools.review.is_some() { 5 } else { 2 };
+                !job.stopping && job.events.len() >= QUEUE - reserve
+            });
             let (frames, wake) = if full {
                 if stalled_since.get_or_insert_with(Instant::now).elapsed() >= CONSUMER_GRACE {
                     self.interrupt(Fault::SlowConsumer);
@@ -301,11 +332,39 @@ impl Driver {
                 .filter(|_| !full)
                 .map(|j| &j.tools.results)
                 .unwrap_or(&idle);
+            let review = self.job.as_ref().and_then(|j| j.tools.review.as_ref());
+            let expiry = review
+                .and_then(Review::deadline)
+                .map(at)
+                .unwrap_or_else(never);
+            let checks = review
+                .filter(|_| !full)
+                .map(|r| &r.checks)
+                .unwrap_or(&no_check);
+            let committed = if self.job.as_ref().is_some_and(|j| j.reconciled.is_some()) {
+                after(Duration::ZERO)
+            } else {
+                never()
+            };
             select_biased! {
+                recv(expiry) -> _ => continue,
                 recv(wake) -> _ => continue,
                 recv(controls) -> command => match command {
                     Ok(Control::Start(session, text, config, reply)) => {
                         let _ = reply.send(self.start(session, text, *config, &launch));
+                    }
+                    Ok(Control::Decision(window,id,approve,reply)) => {
+                        let result=self.decide(&window,&id,approve);
+                        let _=reply.send(matches!(result,Ok(true)));
+                        if let Err(fault)=result {self.interrupt(fault);}
+                    }
+                    Ok(Control::Focus(session,reply)) => {
+                        let here=session==self.session;
+                        if let Some(review)=self.job.as_mut().and_then(|j|j.tools.review.as_mut()){
+                            review.set_focus(here);
+                        }
+                        if !here && let Err(fault)=self.dismiss("superseded") {self.interrupt(fault);}
+                        let _=reply.send(());
                     }
                     Ok(Control::Invalidate(sessions, reply)) => {
                         if sessions.contains(&self.session) {
@@ -322,6 +381,10 @@ impl Driver {
                     }
                     _ => break,
                 },
+                recv(committed) -> _ => {
+                    let receipt=self.job.as_mut().unwrap().reconciled.take().unwrap();
+                    if let Err(fault)=self.reply(receipt) {self.interrupt(fault);}
+                },
                 recv(results) -> result => {
                     if let Err(fault)=result.map_err(|_|Fault::Unavailable).and_then(|receipt|self.reply(receipt)) {
                         self.interrupt(fault);
@@ -329,6 +392,11 @@ impl Driver {
                 },
                 recv(frames) -> frame => {
                     if let Err(fault) = self.receive(frame.unwrap_or(Err(Fault::WorkerLost))) {
+                        self.interrupt(fault);
+                    }
+                },
+                recv(checks) -> checked => {
+                    if let Err(fault)=self.checked(checked.unwrap_or(Err(xiuer_workspace::Error::Io))) {
                         self.interrupt(fault);
                     }
                 }
@@ -402,6 +470,7 @@ impl Driver {
         let (tx, events) = bounded(QUEUE);
         self.job = Some(Job {
             tools,
+            reconciled: None,
             id: run_id.clone(),
             pending: Some(text),
             events: tx,
@@ -432,6 +501,77 @@ impl Driver {
         tx.try_send(event).map_err(|_| Fault::SlowConsumer)
     }
 
+    fn expired(&self) -> bool {
+        self.job
+            .as_ref()
+            .and_then(|j| j.tools.review.as_ref())
+            .and_then(Review::deadline)
+            .is_some_and(|t| Instant::now() >= t)
+    }
+
+    fn decide(&mut self, window: &str, id: &str, approve: bool) -> Result<bool, Fault> {
+        let Some(review) = self
+            .job
+            .as_mut()
+            .filter(|j| !j.stopping)
+            .and_then(|j| j.tools.review.as_mut())
+        else {
+            return Ok(false);
+        };
+        if !review.accepts(window, id, Instant::now()) {
+            return Ok(false);
+        }
+        if approve {
+            review.check()?;
+        } else {
+            self.dismiss("rejected")?;
+        }
+        Ok(true)
+    }
+
+    fn closed(&mut self, closed: Closed) -> Result<(), Fault> {
+        let job = self.job.as_mut().ok_or(Fault::Protocol)?;
+        job.tools.record(&closed)?;
+        self.progress(Event::ApprovalClosed {
+            id: closed.id,
+            reason: closed.reason,
+        })?;
+        if let Some(receipt) = closed.receipt {
+            self.reply(receipt)?;
+        }
+        Ok(())
+    }
+
+    fn dismiss(&mut self, reason: &'static str) -> Result<(), Fault> {
+        if let Some(review) = self.job.as_mut().and_then(|j| j.tools.review.as_mut())
+            && let Some(closed) = review.close(reason)?
+        {
+            self.closed(closed)?;
+        }
+        Ok(())
+    }
+
+    fn checked(&mut self, check: Result<(), xiuer_workspace::Error>) -> Result<(), Fault> {
+        if self.expired() {
+            return self.dismiss("expired");
+        }
+        if check.is_err() {
+            return self.dismiss("conflict");
+        }
+        let job = self.job.as_mut().ok_or(Fault::Protocol)?;
+        let review = job.tools.review.as_mut().ok_or(Fault::Protocol)?;
+        // The serialized point of no return. A stop before this transaction
+        // invalidates the check channel. After it, finish disk reconciliation
+        // first, then prioritize queued controls over returning data to Pi.
+        let (closed, commit) = review.begin()?;
+        let announced = self.closed(closed);
+        let job = self.job.as_mut().unwrap();
+        let (result, receipt) = job.tools.review.as_mut().unwrap().reconcile(commit)?;
+        job.reconciled = Some(receipt);
+        self.progress(Event::Reconciled(result))?;
+        announced
+    }
+
     fn cancel(&mut self) -> Result<(), Fault> {
         let Some(job) = self.job.as_mut() else {
             return Ok(());
@@ -449,8 +589,12 @@ impl Driver {
         } else {
             self.deadline = Some(Instant::now() + CANCEL);
             let w = self.worker.as_mut().unwrap();
-            let pending = self.job.as_mut().unwrap().tools.cancel();
             w.pipe.send(w.bridge.cancel())?;
+            self.dismiss("cancelled")?;
+            if let Some(receipt) = self.job.as_mut().unwrap().reconciled.take() {
+                self.reply(receipt)?;
+            }
+            let pending = self.job.as_mut().unwrap().tools.cancel();
             for receipt in pending {
                 self.reply(receipt)?;
             }
@@ -467,6 +611,11 @@ impl Driver {
             self.progress(Event::Tool(tool))?;
         }
         let w = self.worker.as_mut().ok_or(Fault::Protocol)?;
+        let body = if self.job.as_ref().is_some_and(|j| j.stopping) {
+            serde_json::json!({"toolCallId":body["toolCallId"],"name":body["name"],"ok":false,"error":{"code":"CANCELLED","message":"任务已停止"}})
+        } else {
+            body
+        };
         w.pipe.send(w.bridge.result(body)?)
     }
 
@@ -480,7 +629,15 @@ impl Driver {
                 let job = self.job.as_mut().ok_or(Fault::Protocol)?;
                 let (tool, receipt) = job.tools.request(&job.id, body)?;
                 if let Some(tool) = tool {
+                    let approval = if tool.name == "workspace_patch" {
+                        job.tools.review.as_ref().and_then(Review::view)
+                    } else {
+                        None
+                    };
                     self.progress(Event::Tool(tool))?;
+                    if let Some(view) = approval {
+                        self.progress(Event::Approval(Box::new(view)))?;
+                    }
                 }
                 if let Some(receipt) = receipt {
                     self.reply(receipt)?;
@@ -502,6 +659,15 @@ impl Driver {
     fn finish(&mut self, outcome: Outcome) {
         self.deadline = None;
         if let Some(mut job) = self.job.take() {
+            if let Some(review) = job.tools.review.as_mut()
+                && let Ok(Some(closed)) = review.close("cancelled")
+            {
+                let _ = job.tools.record(&closed);
+                let _ = job.events.try_send(Event::ApprovalClosed {
+                    id: closed.id,
+                    reason: closed.reason,
+                });
+            }
             for tool in job.tools.interrupt() {
                 if job.events.len() < QUEUE - 1 {
                     let _ = job.events.try_send(Event::Tool(tool));

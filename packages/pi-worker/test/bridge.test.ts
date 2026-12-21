@@ -34,7 +34,7 @@ test("the shared examples agree with v1, sender direction and SDK version", () =
       }
     }
   }
-  assert.deepEqual({ valid, invalid }, { valid: 124, invalid: 18 });
+  assert.deepEqual({ valid, invalid }, { valid: 138, invalid: 20 });
 });
 
 const opening = JSON.stringify({

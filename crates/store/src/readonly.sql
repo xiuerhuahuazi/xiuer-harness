@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS workspace_access (
 CREATE TABLE IF NOT EXISTS tool_calls (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   call_id TEXT NOT NULL,
-  name TEXT NOT NULL CHECK(name IN ('workspace_list','workspace_read')),
+  name TEXT NOT NULL CHECK(name IN ('workspace_list','workspace_read','workspace_patch')),
   args_digest BLOB NOT NULL,
   relative_path TEXT,
   status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled','interrupted')),

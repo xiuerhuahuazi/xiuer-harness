@@ -16,12 +16,14 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 | 命令 | 业务入参 | 成功数据与约束 |
 |---|---|---|
 | `workspace.pick` | 无 | 本机选择器返回 `workspaceId, displayPath, mode`，取消返回 null |
+| `workspace.practice` | 无 | 创建独立临时练习项目，返回工作区及 practice 标志 |
 | `workspace.list` | 无 | 最近项目、可用状态和当前运行归属 |
 | `provider.list` | 无 | 已配置状态、可选模型标识和默认模型，不含密钥 |
 | `provider.configure` | `provider, action` | action 为 set 或 remove，调用本机凭据界面，只返回 configured。运行时拒绝变更 |
 | `consent.decide` | `workspaceId, provider, disclosureVersion, allow` | 保存数据发送决定，不授予写权限。撤回后终止新网络请求 |
 | `session.list` | `workspaceId, cursor?` | 会话标题、时间、状态和下一页游标 |
 | `session.open` | `workspaceId, sessionId?`，新会话另带 `provider, model` | 创建或打开，返回 `sessionId, revision, mode, status` 和当前快照。已有运行时浏览其他历史不替换原工作进程 |
+| `session.focus` | `sessionId` | 通知 Rust 前台会话，离开时使原会话的待决审批失效，返回 null |
 | `session.configure` | `sessionId, mode, model` | 空闲时生效，重建适配层并验证工具集。模型须属原提供商 |
 | `session.clear` | `sessionId` | Rust 展示原生二次确认，接受后只清理所选历史并返回 cleared。未核对的操作阻止清理 |
 | `recovery.acknowledge` | `operationId` | Rust 在原生窗口展示路径和核对结果。用户确认保留现状后仅登记决定，全部待复核项处理完才解除该工作区的只读限制 |
@@ -32,18 +34,18 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 | `run.subscribe` | `sessionId, afterRevision` 和专用 Channel | 返回连续增量，过旧则返回 `RESYNC_REQUIRED` |
 | `diagnostics.check` | `provider, model, scope` | scope 取 local 或 network。后者需用户触发并提示可能消耗额度，使用固定非敏感输入 |
 
-### T06 本机工作台绑定
+### T07 本机工作台绑定
 
 主窗口本地页面通过 `invoke("workbench", { request })` 发送带 `command` 的对象。Rust 依据调用来源核对窗口标签和本地来源，拒绝未知字段和命令。现有窗口权限不变。具体字段由 `apps/desktop/ui/src/local.ts` 和 `apps/desktop/src-tauri/src/desktop.rs` 绑定，原生窗口测试覆盖实际序列化。
 
-- `workspace.pick` 无路径入参，取消返回 null。原生选择器和授权窗口依次确认目录和只读权限。演示专用 `workspace.temporary` 无入参，不授予读取权限。两者返回 `workspaceId, name, displayPath, mode, readable`，readable 表示该目录身份有只读授权。`workspace.list` 返回本机 `projects, sessionIds, activeSessionId, available, defaultModel, grants, historyPath`。缺少本机运行环境时禁止发送。
+- `workspace.pick` 无路径入参，取消返回 null。原生选择器和授权窗口依次确认目录和只读权限。演示专用 `workspace.temporary` 无入参，不授予读取权限。`workspace.practice` 由 Rust 生成临时目录和示例文件。三者返回 `workspaceId, name, displayPath, mode, readable, practice`，readable 表示目录身份有读取授权，practice 只指已登记的练习目录。`workspace.list` 返回本机 `projects, sessionIds, activeSessionId, available, defaultModel, grants, historyPath`。缺少本机运行环境时禁止发送。
 - `provider.list` 返回 `models, defaultModel, configured, disclosureVersion, grants`。模型以 `{provider, model}` 表示。本机 `ollama` 选项无需密钥。configured 只表示在线提供商 `openai` 的凭据状态，凭据库不可用时为 null。grants 列出本次应用进程中已允许该提供商的工作区编号。查询不请求网络。
 - `provider.configure` 仅接收 `openai` 和 `set` 或 `remove`。先回收持有旧凭据的适配器，原生对话框关闭前禁止新任务。成功保存、替换或移除后清空所有项目的 OpenAI 授权。取消保留原状态，结果仅含 configured。WebView 提交密钥字段会被拒绝。
 - `consent.decide` 要求已有在线会话的工作区、`openai`、`openai-v2` 和布尔值 allow。撤回时同步回收该工作区的在线进程，包括启动中的请求。返回更新后的 grants。无同意时 `run.start` 返回 `CONSENT_REQUIRED`，不查询密钥。密钥缺失返回 `AUTH_REQUIRED`，不启动进程或记录用户消息。
 - `session.list` 按项目返回最近更新的会话，每页最多 50 条。下一页使用上一页的 nextCursor，结束时为 null。标题从本机对话投影生成。
 - `session.clear` 仅接收 sessionId。取消返回 `{cleared:false}`。确认后重新检查版本、空闲状态和核对记录，释放该会话的工作进程。成功返回 `{cleared:true}`。伪造确认或路径字段被拒绝，未核对返回 REVIEW_REQUIRED。
-- `session.open` 新建只接受目录中的提供商和模型组合。打开已有会话必须匹配工作区，不能覆盖模型。`session.configure` 仅在空闲时接受 read 和原提供商的模型。模型变化后废弃旧进程和订阅，增加 revision，返回新快照。界面用新版本重新订阅，下次提交时重建并核对工具。
-- `run.snapshot` 返回该会话的最新消息和运行，带可选运行编号时核对当前运行。快照包含 `sessionId, workspaceId, provider, model, revision, title, mode, status, run, messages, tools, pendingApproval, fileOutcome, updatedAt, workspaceAvailable, historyTruncated, historyError`。工具列表从 Rust 投影恢复，审批、文件结果均为 null。
+- `session.open` 新建只接受目录中的提供商和模型组合。打开已有会话必须匹配工作区，不能覆盖模型。`session.configure` 仅在空闲时接受原提供商的模型及 read 模式。T07 允许符合 R06、R08 且已登记的练习目录选择 confirm，排除 fixture-v1，启动运行时再次核对权限。模式或模型变化后废弃旧进程和订阅，增加 revision，返回新快照。界面用新版本重新订阅，下次提交时重建并核对工具。
+- `run.snapshot` 返回该会话的最新消息和运行，带可选运行编号时核对当前运行。快照包含 `sessionId, workspaceId, provider, model, revision, title, mode, status, run, messages, tools, pendingApproval, fileOutcome, updatedAt, workspaceAvailable, historyTruncated, historyError`。工具列表从 Rust 投影恢复。待决审批仅在活动会话内存中存在，刷新能重新取得，重启时清空。文件结果按最新运行独立显示。
 - `run.start` 以会话和 `clientRequestId` 去重。编号非空且不超过 128 字节。先查原请求，再检查应用是否忙。正文相同返回原运行与状态，不新增消息。正文不同返回 `BAD_REQUEST`。发送回执丢失时，用户手动重试同一份草稿复用编号。`run.cancel` 同时绑定会话和运行编号，停止期间仍占用全局运行槽。
 - `run.subscribe` 传入 `sessionId, afterRevision, channel`。每个会话独立保留最近 128 个事件，交接订阅与补发缺口串行执行，超出范围返回 `RESYNC_REQUIRED`。重新同步时丢弃旧订阅回调。运行期间定期核对版本，覆盖最后一个事件丢失且没有后续事件的情形。
 - 首个 `run.changed` 带标题和已接受的用户消息。后续状态包含 `runId, state, reason, stopRequested, attempt`。消息按运行、角色和消息编号定位。模拟重试在两段增量之间发生，`message.final` 直接替换相同编号的内容。中断只允许用户主动重新发送。
@@ -56,7 +58,7 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 |---|---|
 | `run.changed` | state、reason、stopRequested、可选重试进度 |
 | `text.delta` / `message.final` | messageId、delta 或完整 text。最终值覆盖同一消息的草稿 |
-| `tool.changed` | runId、toolCallId、name、path、status、resultCode、elapsedMs、entryCount、truncated。后续写操作可加 operationId |
+| `tool.changed` | runId、toolCallId、name、path、status、resultCode、elapsedMs、entryCount、truncated、decision、operationId。无审批决定或操作编号时对应字段为 null |
 | `approval.requested` | approvalId、toolCallId、workspaceId、path、diff、expiresAt |
 | `approval.closed` | approvalId、reason，取 approved、rejected、expired、cancelled、conflict、superseded 之一 |
 | `file.reconciled` | operationId、path、fileOutcome、checkedAt |
@@ -66,6 +68,8 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 ```json
 {"approvalId":"ap1","decision":"approve"}
 ```
+
+审批面板的 diff 包含 firstLine（从 1 开始）、contextBefore、removed、added、contextAfter 四个纯文本行数组和 oldFinalNewline、newFinalNewline 两个布尔值。上下文每侧最多三行。expiresAt 为 Unix 毫秒数，后端用单调时钟裁决五分钟期限。approval.requested 进入 awaiting_approval，approved 进入 committing，file.reconciled 报告核验结果。拒绝、过期或冲突结束本次调用。停止时保留 cancelling，已核验的结果不随取消清空。
 
 **竞争规则**　Rust 在同一运行的串行队列中处理决定、超时和停止。批准后进入复核，批准本身不等于落盘。在持久化提交意图前仍然允许停止。点击停止必须先标记不再接受工具并使待决审批失效，再释放等待。只读操作在前台运行时允许并发，最多四个，写请求单列，超额读请求排队时也可取消。工作区根目录及目标句柄在每次操作时独立核验。
 
@@ -93,7 +97,7 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 - 普通文本产生多段增量和一条最终消息。固定输入 `/wait` 等待取消，`/retry` 模拟尚未稳定的早期结束、重试和最终完成。两者仅用于离线演示，不是 v1 新消息。畸形帧和故障注入只在测试进程中产生。
 - 双向帧队列都有界。相邻的相同帧可去重，已退役进程的 epoch 不进入当前序列。进度积压时暂停取帧，预留停止和终态的位置。恢复消费后继续处理，停止请求仍可受理。持续满队列达到 1 秒时回收进程并标记中断。不会自动重发文本。退役进程的回执不会使下次运行完成。
 
-### T06 SDK 绑定
+### T07 SDK 绑定
 
 | 提供商 | 模型 | 固定入口 | 范围 |
 | --- | --- | --- | --- |
@@ -104,7 +108,14 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 
 入口相对于受信的 `packages/pi-worker`。清空环境后只传必要系统变量、私有 home、私有 agentDir、逻辑 cwd 和关闭模型发现的标志。在线启动额外传入专用凭据变量，适配器在导入 SDK 前删除变量，只向内存模型运行时设置所选提供商的凭据。命令行、v1 帧、会话快照和错误中都不含该凭据。
 
-SDK 使用空的资源加载器、内存设置和由适配器装载的 Pi 会话树。拒绝模型回退，校验 SDK 实际提供商、模型和 `getActiveToolNames()`。不展开斜杠命令、技能和模板。剔除系统提示中的路径和环境段落。流式增量和最终消息由同一订阅产生，收到 `agent_settled` 且有有效回复才完成。工具仅向 Rust 请求，模拟或无目录授权时拒绝。错误用固定原因码分类，界面只展示受控提示。参见[合成在线协议样例](contracts/examples/09-provider.jsonl)和[非法帧](contracts/examples/invalid-frames.jsonl)。
+SDK 使用空的资源加载器、内存设置和由适配器装载的 Pi 会话树。拒绝模型回退，校验 SDK 实际提供商、模型和 `getActiveToolNames()`。不展开斜杠命令、技能和模板。剔除系统提示中的路径和环境段落。流式增量和最终消息由同一订阅产生，收到 `agent_settled` 且有有效回复才完成。工具仅向 Rust 请求，普通模拟和无目录授权时拒绝。仅练习项目的 confirm 模式允许 sdk-fixture 发出合成请求。错误用固定原因码分类，界面只展示受控提示。参见[合成在线协议样例](contracts/examples/09-provider.jsonl)和[非法帧](contracts/examples/invalid-frames.jsonl)。
+
+### T07 练习项目审批
+
+- confirm 额外注册 `workspace_patch`。模型仅能提议 path、oldText、newText。适配器以同轮同路径最近的成功读取令牌组帧，没读过时使用无效占位值，冲突或写入后清除对应令牌，运行结束清空。审批编号、决定与窗口身份不经过 Pi。
+- Rust 按 R06 校验。空原文、找不到原文、多处匹配（含重叠）、无变化、混合换行、过期令牌分别返回 `EMPTY_TEXT`、`NO_MATCH`、`AMBIGUOUS_MATCH`、`NO_CHANGE`、`MIXED_EOL`、`STALE_READ`。Schema 允许空字符串到达业务校验。只要有一份待决提议，其他修改请求返回 `WRITE_BUSY`。已写入后返回 `WRITE_LIMIT`。
+- 期限届满返回 [APPROVAL_EXPIRED](contracts/examples/13-practice-expired.jsonl)。拒绝、离开或再次请求同一份已拒绝的差异返回 DENIED，停止返回 CANCELLED，批准复查发现变化返回 CONFLICT。页面提交旧审批、重复决定或非主窗口决定返回 STALE_APPROVAL。工具回执和审批决定独立。
+- Rust 在同一事务登记批准与练习写入意图。临时文件独占创建并刷新，重新检查后替换，按内容摘要与文件身份核对结果。提交后到达的停止优先于给模型的回执，已完成的本地核验记录保留。
 
 ### T06 只读工具
 
@@ -160,6 +171,8 @@ Rust 通过启动环境传入私有树路径、Pi 编号和工作区编号，Web
 ## C　数据约束
 
 T05 在数据目录锁内打开 `history/index.sqlite3`。空库通过 [v1 迁移](crates/store/src/v1.sql) 建立工作区、会话、运行及文件操作核对字段。在线发送授权仅在内存中。T06 在启动事务中应用[只读扩展](crates/store/src/readonly.sql)。workspace_access 按工作区和目录身份标识显式授权，旧记录无此权限。tool_calls 保存工具元数据。重启将运行中的工具标为 interrupted，清除会话级联删除工具记录。T08 扩充文件操作证据。Rust 在发送用户消息前持久化请求编号和 SHA-256 摘要。重启时将遗留非终态运行标为 interrupted。Pi 在成功结束一轮后将整棵树写入 `history/pi/<sessionId>.pending` 并刷新，再替换对应 JSONL。SQLite 与会话树分开提交，缺少最终回执时不推断任务成功。
+
+T07 在同一事务内重建仅含两种工具的旧 tool_calls 表约束并复制记录，应用[审批扩展](crates/store/src/approvals.sql)。practice_projects 按工作区记录创建时目录身份。approvals 用 run_id 与 call_id 关联路径、会话和工作区，保留窗口、文件身份、前后摘要、期限、决定及关联操作，不保存差异正文。未决审批重启后标为 superseded。遗留意图标为 needs_review，阻止修改与清除，不重放。完整恢复和人工复核归 T08。
 
 清除先提交 deleting 标记，再移除编号对应的私有文件，最后在事务内删除索引及已核对的关联记录。重启检查标记并继续清除。项目目录、系统密钥、其他会话和待核对记录均不在清除范围。
 

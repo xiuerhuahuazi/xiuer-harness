@@ -525,6 +525,9 @@
             "INVALID_PATH",
             "NOT_TEXT",
             "TOO_LARGE",
+            "EMPTY_TEXT",
+            "MIXED_EOL",
+            "STALE_READ",
             "NO_MATCH",
             "AMBIGUOUS_MATCH",
             "NO_CHANGE",
@@ -676,7 +679,7 @@
                 },
                 "oldText": {
                   "type": "string",
-                  "minLength": 1,
+                  "minLength": 0,
                   "maxLength": 131072
                 },
                 "newText": {

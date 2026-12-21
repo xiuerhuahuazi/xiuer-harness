@@ -1163,3 +1163,126 @@ fn workspace_reads_require_grant_and_only_safe_results_reach_sdk_or_cards() {
     );
     fs::remove_dir_all(moved).unwrap();
 }
+
+const PRACTICE: &str = "把 README.md 中的 npm start 改成 npm run dev。";
+
+#[test]
+fn t07_real_sdk_approval_reject_leave_stop_conflict_and_recovery() {
+    let data = Sandbox::new();
+    let host = data.open();
+    let practice = host.index.practice("practice").unwrap();
+    let project = Sandbox(practice.root.clone());
+    let file = project.0.join("README.md");
+    let original = fs::read(&file).unwrap();
+    let runtime = &host.harness;
+    let book = &host.sessions;
+    let model = Model::resolve("mock", "sdk-fixture").unwrap();
+    let ordinary = Sandbox::new();
+    host.index
+        .remember("ordinary", &ordinary.0, "temporary")
+        .unwrap();
+    let normal = book
+        .open_model("ordinary", ordinary.0.clone(), model)
+        .unwrap();
+    assert!(matches!(
+        book.configure(runtime, &normal.session_id, "confirm", model.model),
+        Err(SessionError::BadRequest)
+    ));
+    let id = book
+        .open_model(&practice.id, project.0.clone(), model)
+        .unwrap()
+        .session_id;
+    assert_eq!(
+        book.snapshot(&id).unwrap().mode,
+        xiuer_harness::AccessMode::Read
+    );
+    let confirm = book
+        .configure(runtime, &id, "confirm", model.model)
+        .unwrap();
+    assert_eq!(confirm.mode, xiuer_harness::AccessMode::Confirm);
+    for action in ["reject", "leave", "stop", "conflict", "approve"] {
+        book.start(runtime, &id, action, PRACTICE).unwrap();
+        let pending = wait_for_session(book, &id, "awaiting_approval");
+        let approval = pending.pending_approval.clone().unwrap();
+        assert_eq!(approval.path, "README.md");
+        assert_eq!(approval.diff.removed, ["npm start"]);
+        assert_eq!(approval.diff.added, ["npm run dev"]);
+        assert!(book.configure(runtime, &id, "read", model.model).is_err());
+        assert!(!runtime.decide_approval("other", &approval.approval_id, true));
+        assert_eq!(fs::read(&file).unwrap(), original);
+        let run = pending.run.unwrap().run_id;
+        match action {
+            "leave" => {
+                runtime.focus(&normal.session_id).unwrap();
+                runtime.focus(&id).unwrap();
+            }
+            "stop" => {
+                book.cancel(runtime, &id, &run).unwrap();
+            }
+            "reject" => assert!(runtime.decide_approval("main", &approval.approval_id, false)),
+            "conflict" => {
+                // Separate process emulates an editor saving after the preview.
+                assert!(
+                    Command::new(env!("XIUER_DEV_NODE"))
+                        .args([
+                            "-e",
+                            "require('fs').writeFileSync(process.argv[1], 'external')"
+                        ])
+                        .arg(&file)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                assert!(runtime.decide_approval("main", &approval.approval_id, true));
+            }
+            _ => assert!(runtime.decide_approval("main", &approval.approval_id, true)),
+        }
+        assert!(!runtime.decide_approval("main", &approval.approval_id, true));
+        let final_state = if action == "stop" {
+            "cancelled"
+        } else {
+            "completed"
+        };
+        let view = wait_for_session(book, &id, final_state);
+        assert!(view.pending_approval.is_none());
+        let card = view.tools.last().unwrap();
+        assert_eq!(card.name, "workspace_patch");
+        assert_eq!(
+            card.result_code.as_deref(),
+            Some(match action {
+                "stop" => "CANCELLED",
+                "conflict" => "CONFLICT",
+                "approve" => "OK",
+                _ => "DENIED",
+            })
+        );
+        if action == "approve" {
+            assert_eq!(view.file_outcome.as_deref(), Some("verified"));
+            assert!(card.operation_id.is_some());
+            assert_eq!(fs::read_to_string(&file).unwrap(), "## 启动\nnpm run dev\n");
+        } else {
+            assert_eq!(view.file_outcome.as_deref(), Some("unchanged"));
+            if action == "conflict" {
+                assert_eq!(fs::read_to_string(&file).unwrap(), "external");
+                fs::write(&file, &original).unwrap();
+            } else {
+                assert_eq!(fs::read(&file).unwrap(), original);
+            }
+        }
+    }
+    let view = book.snapshot(&id).unwrap();
+    assert_eq!(view.tools.len(), 10);
+    assert!(book.configure(runtime, &id, "read", model.model).is_ok());
+    drop(host);
+    let host = data.open();
+    let restored = host.sessions.read(&host.harness, &id).unwrap();
+    assert_eq!(restored.file_outcome.as_deref(), Some("verified"));
+    assert_eq!(restored.mode, xiuer_harness::AccessMode::Read);
+    assert!(restored.pending_approval.is_none());
+    assert_eq!(restored.tools, view.tools);
+    assert!(
+        !fs::read_to_string(host.index.tree(&id).unwrap())
+            .unwrap()
+            .contains("readToken")
+    );
+}
