@@ -1,22 +1,40 @@
-# xiuer-harness · 开发顺序与验收
+# xiuer-harness · 开发顺序与验收记录
 
-**状态**　T01 已提供可构建的桌面预览和离线契约测试。T02–T10 与 A01–A26 尚待实施。需求编号见 [SPEC.md](SPEC.md)，消息定义见 [BRIDGE.md](BRIDGE.md)。
+**当前进度**　[T04](https://github.com/xiuerhuahuazi/xiuer-harness/issues/11) 在 [T03 工作台](#t03-工作台验收) 上接入 Pi SDK、凭据和发送授权。双端演示默认离线。见 [T04 提供商验收](#t04-提供商验收)。真实账户流式回复待单独授权后验证。
+
+## T01 交付时的基线
+
+**状态**　T01 已提供 Windows 和 macOS 本机工作台预览及离线契约测试。T02–T10 与 A01–A26 的完整验收仍待实施。需求编号见 [SPEC.md](SPEC.md)，消息定义见 [BRIDGE.md](BRIDGE.md)。
 
 ## T01 工程验收
 
-前置软件见 [源码运行说明](README.md)。在干净的 Windows x64 检出中依次运行 `./scripts/check.ps1` 和 `./scripts/verify-windows.ps1`。CI 对 PR 和主分支使用同样的入口。仓库固定 Node、npm、Rust、Pi 及直接构建依赖，间接依赖由 `package-lock.json` 和 `Cargo.lock` 锁定。更新依赖时同时评审清单和锁文件。
+前置软件见 [源码运行说明](README.md)。在干净的 Windows x64 或 macOS 检出中依次运行 `./scripts/check.ps1` 和 `./scripts/verify-desktop.ps1`。CI 对 PR 和主分支使用同样的入口。原有 `./scripts/verify-windows.ps1` 仍可在 Windows 上调用。下表中的 `npm` 在 Windows 脚本中使用 `npm.cmd`。仓库固定 Node、npm、Rust、Pi 及直接构建依赖，间接依赖由 `package-lock.json` 和 `Cargo.lock` 锁定。更新依赖时同时评审清单和锁文件。
 
 | 步骤 | 命令与通过条件 |
 | --- | --- |
-| 安装 | `npm.cmd ci --ignore-scripts --no-audit --no-fund` 按锁安装两个工作区，Cargo 命令使用 `--locked` |
-| 界面和适配器 | `npm.cmd run typecheck`、`npm.cmd test` 通过。验证离线首屏、SDK 可解析、版本和主机帧方向，不创建真实会话 |
-| 生成资源 | `npm.cmd run build` 从本地 SVG 生成图标，生成 `apps/desktop/ui/dist/index.html` 和 `packages/pi-worker/dist/index.js`。Tauri 编译依赖这些界面资源 |
-| Rust | `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace` 通过。核对默认只读模式和两种工具集合 |
-| Windows 构建 | `cargo build --locked --workspace --release` 生成 `target/release/xiuer-desktop.exe`。本机启动验证单窗口、展开三个详情并正常关闭 |
+| 安装 | `npm ci --ignore-scripts --no-audit --no-fund` 按锁安装两个工作区，Cargo 命令使用 `--locked` |
+| 界面和适配器 | `npm run typecheck`、`npm test` 通过。验证离线提示、输入边界、草稿和会话归属、模拟中止、SDK 版本和主机帧方向，不创建真实会话 |
+| 生成资源 | `npm run build` 从本地 SVG 生成图标，生成 `apps/desktop/ui/dist/index.html` 和 `packages/pi-worker/dist/index.js`。Tauri 编译依赖这些界面资源 |
+| Rust | `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace` 通过。核对默认只读模式和两种工具集合。Windows 测试还会启动独立 WebView2 窗口，点击顶栏按钮并核对实际窗口状态 |
+| 原生构建 | `cargo build --locked --workspace --release` 在 Windows 生成 `target/release/xiuer-desktop.exe`，在 macOS 生成 `target/release/xiuer-desktop` |
+| Mac 本机应用 | 使用锁定的 Tauri CLI 打包 `target/release/bundle/macos/xiuer-harness.app`，由 `codesign` 临时签名并严格校验。无需开发者证书，不做分发、公证或上传 |
 
 应用的 MSVC Release 链接使用 `/Brepro`，避免链接时间改变可执行文件的时间戳和调试标识。复测时，在同一台机器、相同工具链和依赖缓存下，分别从两个路径检出同一提交，完成构建后用 `Get-FileHash -Algorithm SHA256` 比较两个未签名 EXE。跨机器、不同 SDK 或签名后的文件需另行验证。
 
 Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 条非法帧。PowerShell 另验异常时序。当前适配器导出结构校验模块，按相对位置读取仓库内的 Schema。管道、实际运行授权、模型调用和独立分发各有后续验收。T01 测试证据与合并记录见 [Issue #3](https://github.com/xiuerhuahuazi/xiuer-harness/issues/3)。
+
+### T01 工作台预览复测
+
+[Issue #5](https://github.com/xiuerhuahuazi/xiuer-harness/issues/5) 覆盖 R01、R03、R05、R10 的界面部分。两端分别运行程序，记录系统、架构和结果。
+
+1. 窗口打开后确认「本机预览」「离线模拟」「只读」可见。打开右侧详情，核对引擎未启动。设置中切换外观，再恢复跟随系统。
+2. 在一个项目中输入草稿，用另一个项目的「＋」新建会话。按 Ctrl+K 或 ⌘K 搜索原草稿并返回，内容应保持独立。
+3. 选择建议任务，确认候选字不会发送，Shift+Enter 换行，Enter 发送。播放时切到其他会话，编辑草稿后返回，回复只出现在原会话。停止后可再次发送。
+4. 缩到 600 × 500，侧栏与详情应能分别打开和关闭，详情抽屉保留停止入口。重新启动后恢复初始示例。
+5. 两端切换深浅外观、收放侧栏并打开窄屏抽屉。确认顶部没有独立标题条或重复标题。拖动顶行空白处移动窗口，双击路径放大再还原。点击侧栏和详情按钮不应拖动窗口。macOS 左上角原生三键与顶行对齐，检查最小化、恢复、全屏切换和关闭。
+6. Windows 右上角依次检查最小化、最大化、还原和关闭。用系统快捷键改变最大化状态后核对图标与提示。检查关闭窗口的悬停效果和键盘焦点，拖动边缘调整大小。打开详情、搜索和设置，确认窗口按钮位置不变且可操作，关闭面板时应用仍在运行。
+
+T01 只验证输入和显示。A03 的提交编号、A04 的快照恢复、A05 的实际取消依赖 T02–T03。A26 另验干净系统的安装和升级。
 
 ## 首个产品里程碑
 
@@ -30,6 +48,57 @@ Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 �
 2. 发送一句话，看到至少两次文本增量和一条最终回答。刷新窗口，最终回答只出现一次。
 3. 再次发送，在模拟适配层挂起时停止，观察任务终结和输入框恢复。
 4. 让子进程意外退出。页面显示中断，用户重新提交可启动新进程。退出应用后无遗留进程。
+
+## T02 管道验收
+
+对应 R05、R07、R08、R10、R12。在仓库根目录按锁文件安装并构建，使用开发工具链中的 Node。下列命令以离线样例运行，测试自行创建临时数据目录，不需要选择工作区或配置密钥。
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+npm run typecheck
+npm test
+cargo test --locked --workspace
+```
+
+单独重跑进程测试用 `cargo test --locked -p xiuer-desktop --test local_runtime`。修改模拟适配层后要先重新执行 `npm run build`。验收以默认调试测试构建为准。
+
+| 用例 | 检查方式和预期 |
+|---|---|
+| A01 | 另起测试进程竞争同一目录的锁，第二个持有者被拒。关闭首实例后可以重新获取锁，其他目录中的任务仍能响应取消。检查挂起进程被回收 |
+| A02 | 错误版本、方向、工具集合、重复键、错误会话或运行、序号缺口与超长帧均中断。退役 epoch 和原样重传不推进状态。模拟工具请求只得到拒绝或取消 |
+| A13 | 早期结束后重试期间仍返回 BUSY。断管后保留中断结果，重新提交更换 epoch。10 秒握手超时、5 秒内强制停止、3 秒内关闭 |
+| A25 运行时部分 | 连续 20 轮启动和取消后仍可提交，10,000 个增量拼接等于最终文本。队列积满后仍能停止，持续停滞时只收到一次中断，随后能重新提交 |
+
+当前验收不覆盖真实 Pi 会话、文件工具、断电恢复、安装分发和工作台操作。回退 T02 可恢复 T01 的启动行为，遗留空锁文件无需删除。
+
+## T03 工作台验收
+
+对应 R01、R03、R07、R08、R10。按 [源码运行说明](README.md) 运行 `./scripts/check.ps1` 与 `./scripts/verify-desktop.ps1`。选择 `target/debug` 下的演示版，或运行 `npm run desktop`。演示版依赖本机 Node 和已构建的模拟适配层。Release 只进行构建验证，随包运行时留到 T10。
+
+1. 在系统临时目录内准备一个空文件夹。点「打开文件夹」后取消，核对选中项目、会话与草稿不变。尝试选择临时目录外的位置应显示拒绝原因。再选临时文件夹，右侧详情应显示可复制的路径、只读和模拟模型。也可以直接点「使用临时项目」。
+2. 发送普通文本，观察两段增量与唯一完整回复。发送 `/retry`，第一段后出现重试进度。刷新页面，确认用户消息和最终回答各出现一次，不启动第二次生成。
+3. 发送 `/wait`，保留下一条草稿，切换到另一个会话继续编辑。发送应被阻止。返回原会话点击停止，观察终态，确认可以再次发送。再次等待时尝试退出，分别检查「继续等待」和「停止并退出」。
+4. 在隔离环境中仅结束本次演示的模拟进程。确认显示中断，选择「放回输入框」后手动重发，可得到新回复。退出后再次打开，演示会话清空。
+
+| 用例 | 自动化覆盖 |
+|---|---|
+| A03 | 中文组字与候选键、Shift+Enter、32 KiB 边界、无效草稿、重复编号和改文拒绝、回执丢失与手动重试 |
+| A04 | 实际窗口在重试期间刷新，检查唯一最终消息。注入重复、遗漏和过旧版本后重新取快照并订阅，旧通道不再更新。断管后只保留中断结果 |
+| A05 | 独立会话草稿、返回运行中会话、停止幂等、取消期间全局 BUSY、终态后再提交、任务归属与进程切换 |
+
+单独复测先运行 `npm run build`。使用 `npm test` 检查事件投影与示例预览，`cargo test --locked -p xiuer-desktop --test local_runtime` 检查进程与会话，`cargo test --locked -p xiuer-desktop --test workbench` 启动真实 WebView 进行端到端操作。输入法事件在窗口测试中合成，系统候选面板和原生目录对话框另行人工核对。回退 T03 的独立提交可恢复 T01 前端预览与 T02 进程管理，无历史数据迁移。
+
+## T04 提供商验收
+
+[Issue #11](https://github.com/xiuerhuahuazi/xiuer-harness/issues/11) 对应 R02、R05、R07、R10 和 A06、A07。与 T03 使用相同的本机开发构建。运行 `./scripts/check.ps1` 与 `./scripts/verify-desktop.ps1`，两端的自动化均不访问真实凭据库或模型服务。
+
+1. 选择临时项目，在输入框下点击模型名。切到「Pi SDK 模拟」后发送一条消息。核对模拟标识、两段增量和一次最终消息。原生测试还会切到 OpenAI，核对历史隔离和发送禁用。
+2. A06 用合成凭据及内存响应验证先授权再取密钥、跨工作区拒绝、旧说明版本拒绝、缺少凭据、网络与鉴权错误、模型不可用、停止、撤回以及替换和移除后的进程回收。注入的工具调用必须由 Rust 拒绝。不得回退或自动重发。
+3. A07 在临时项目和私有配置目录放入带标记的扩展、命令、模板、上下文、模型配置和 MCP 配置。用锁定的 SDK 检查无副作用、无路径和配置泄漏、工具精确匹配。确认普通文本、斜杠和感叹号输入均作为消息发送到内存替身。
+4. 仅在单独取得授权后，用可信开发副本、空临时项目和独立测试账号手动复测。选择 OpenAI 模型，在系统窗口添加测试密钥，明确允许本项目发送。使用全新空会话，点击「填入测试消息」，核对草稿仅为 `请只回复「连接成功」。`，再手动发送一次。可能计费。核对流式回包和终态，撤回授权并移除密钥。只记录环境、模型名和脱敏结果，禁止把密钥或真实回包提交到仓库。未执行时保留未测标记。
+
+回退前可先移除系统凭据。退出清空进程内会话及授权，撤销代码不会清除系统凭据或已经外发的内容。T05 再验证会话恢复，T06 再接入真实目录读取，T09 再验代理诊断。
 
 ## 任务拆分
 
@@ -52,13 +121,15 @@ Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 �
 
 | 路径 | 职责 |
 |---|---|
-| `apps/desktop/ui/` | 会话视图、差异审批、设置、诊断。通过类型化命令调用 Rust |
+| `apps/desktop/ui/` | `main.tsx` 组装数据来源与界面，`workbench.ts` 定义视图数据及操作。`App.tsx` 负责布局，导航、对话、面板分别渲染。两端共用组件、样式与测试 |
 | `apps/desktop/src-tauri/` | 入口、窗口权限、应用状态、系统对话框、打包与子进程生命周期 |
 | `crates/harness/` | 运行状态、审批、调度、事件序号和恢复决策。可在无界面、无模型条件下测试 |
 | `crates/workspace/` | Windows 目标核验、文本读写、差异、临时文件与结果核对 |
 | `crates/store/` | SQLite 迁移、事务、会话索引与审计 |
 | `packages/pi-worker/` | Node 入口、SDK 配置、工具回调和协议转换。业务策略保留在 Rust |
 | `contracts/` | 复用本包 Schema 与样例。Rust 和 TypeScript 使用同一组兼容性测试 |
+
+桌面入口使用 `local.ts` 调用 Rust 命令、读取快照和订阅事件。浏览器独立预览使用 `preview.ts` 在内存中播放固定文本。草稿和选择状态在界面层，运行状态、任务调度和权限以 Rust 为准。真实请求失败时不得回退到示例回复。
 
 ## 验收矩阵
 
@@ -111,4 +182,4 @@ Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 �
 | 07-startup-error / 08-failed | 进程握手失败与已启动任务失败分别处理 |
 | invalid-frames | 每行可解析为 JSON，但必须被 Schema 拒绝 |
 
-随包检查验证 **85 条合法帧、12 条非法帧、15 种消息和 6 个故意改变的顺序或关联关系**。脚本只检验给定样例及其变化，不能证明真实 Windows 权限、并发、数据恢复或 SDK 集成已通过。发布时另存验收记录，每项写明构建号、机器环境、输入、期望、实际、证据位置和未解问题。
+随包检查验证 **94 条合法帧、13 条非法帧、15 种消息和 7 个故意改变的顺序或关联关系**。脚本只检验给定样例及其变化，不能证明真实 Windows 权限、并发、数据恢复或 SDK 集成已通过。发布时另存验收记录，每项写明构建号、机器环境、输入、期望、实际、证据位置和未解问题。

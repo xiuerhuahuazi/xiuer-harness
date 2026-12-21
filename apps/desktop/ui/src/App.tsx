@@ -1,65 +1,157 @@
-const layers = [
-  {
-    name: "桌面窗口",
-    runtime: "Tauri 2 · React",
-    status: "已加载",
-    description: "界面来自本地构建。当前窗口没有文件或命令执行权限。",
-  },
-  {
-    name: "工作区权限",
-    runtime: "Rust Harness",
-    status: "默认只读",
-    description: "尚未打开项目。后续由 Rust 核验访问范围并逐次处理写入审批。",
-  },
-  {
-    name: "引擎适配器",
-    runtime: "Pi SDK · Node.js",
-    status: "未启动",
-    description: "本次预览不启动引擎进程，不加载模型凭据，也不发送模型请求。",
-  },
-];
+import { useEffect, useState } from "react";
+import { Conversation } from "./Conversation";
+import { Icon } from "./Icon";
+import { Navigation, Search } from "./Navigation";
+import { Details, Modal, Settings, type Appearance } from "./Panels";
+import { WindowControls, type DesktopWindow } from "./WindowControls";
+import type { Workbench } from "./workbench";
 
-export function App() {
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
+
+export function App({ workbench, platform, desktopWindow }: {
+  workbench: Workbench;
+  platform: string;
+  desktopWindow?: DesktopWindow;
+}) {
+  const { projects, sessions, session, playing, suggestions, edit, submit, stop, local } = workbench;
+  const project = projects.find(item => item.id === session.projectId);
+  const online = session.selection?.provider === "openai";
+
+  const [modal, setModal] = useState<"search" | "settings" | "navigation" | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [details, setDetails] = useState(false);
+  const [appearance, setAppearance] = useState<Appearance>("system");
+  const compact = useMedia("(max-width: 779px)");
+  const drawer = useMedia("(max-width: 1059px)");
+  const systemDark = useMedia("(prefers-color-scheme: dark)");
+  const dark = appearance === "system" ? systemDark : appearance === "dark";
+  const mac = platform.startsWith("Mac");
+  const modifier = mac ? "⌘" : "Ctrl";
+  const titlebar = desktopWindow && (mac ? "macos" : platform.startsWith("Win") ? "windows" : undefined);
+  const controls = desktopWindow && titlebar === "windows" && <WindowControls target={desktopWindow} />;
+  const modalOpen = modal !== null || (drawer && details);
+  // Tauri's deep drag regions skip interactive descendants, including icons inside buttons.
+  const dragRegion = titlebar ? "deep" : undefined;
+  const close = () => setModal(null);
+  function settings() {
+    local?.refreshProviders();
+    setModal("settings");
+  }
+
+  useEffect(() => {
+    if (!compact && modal === "navigation") setModal(null);
+  }, [compact, modal]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.isComposing || event.keyCode === 229) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (drawer) setDetails(false);
+        setModal("search");
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
+
+  function select(id: string) {
+    workbench.select(id);
+    close();
+  }
+
+  const navigation = (
+    <Navigation projects={projects} sessions={sessions} selected={session} playing={playing}
+      local={local && { ...local, pick: () => { close(); local.pick(); } }}
+      select={select} modifier={modifier} titlebar={titlebar}
+      create={projectId => { workbench.create(projectId); close(); }}
+      search={() => setModal("search")} settings={settings}
+      collapse={() => modal === "navigation" ? close() : setCollapsed(true)} />
+  );
+  const panel = (
+    <Details session={session} project={project?.name ?? "尚未选择"} path={project?.path}
+      local={!!local} close={() => setDetails(false)}
+      dragRegion={mac ? dragRegion : undefined}
+      stop={drawer && playing === session.id ? stop : undefined} />
+  );
+
   return (
-    <>
-      <header>
-        <img src="/mark.svg" alt="" width="30" height="30" />
-        <strong>xiuer-harness</strong>
-        <span className="preview">开发预览</span>
-      </header>
+    <div className="app" data-theme={dark ? "dark" : "light"} data-titlebar={titlebar}>
+      {!compact && !collapsed && navigation}
       <main>
-        <div className="intro">
-          <div>
-            <div className="eyebrow">LOCAL HARNESS</div>
-            <h1>本地运行概览</h1>
-            <p>当前处于离线预览。展开各项查看运行边界。</p>
+        <header className="top-bar" data-tauri-drag-region={dragRegion}>
+          {(compact || collapsed) && (
+            <button className="icon-button" aria-label="展开侧栏" title="展开侧栏"
+              onClick={() => compact ? setModal("navigation") : setCollapsed(false)}>
+              <Icon name="leftPanel" />
+            </button>
+          )}
+          <div className="breadcrumb">
+            <Icon name="folder" size={17} />
+            <span className="truncate" title={project?.path}>{project?.name ?? "Xiuer Harness"}</span>
+            {project && <><Icon name="right" size={14} /><strong className="truncate">{session.title}</strong></>}
           </div>
-          <svg className="diagram" aria-hidden="true" viewBox="0 0 184 104" fill="none">
-            <g stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
-              {[54, 34, 14].map((y) => (
-                <path key={y} transform={`translate(0 ${y})`}
-                  d="M16 20 91 -9 166 20 91 49Z"
-                  fill={y === 14 ? "#d1f2e5" : "#f8faf8"} />
-              ))}
-              <path d="m66 34 25-10 25 10-25 10Z" fill="currentColor" />
-              <path d="M91 34h81" strokeDasharray="4 4" />
-              <circle cx="174" cy="34" r="4" fill="currentColor" />
-            </g>
-          </svg>
+          <button className="local" title="查看本机状态" onClick={() => setDetails(!details)}>
+            <i />{online ? "OpenAI" : local ? "本机模拟" : "本机预览"}
+          </button>
+          <button className="icon-button" aria-label="会话详情" title="会话详情"
+            aria-expanded={details} onClick={() => setDetails(!details)}>
+            <Icon name="rightPanel" size={19} />
+          </button>
+          {!modalOpen && controls}
+        </header>
+        <div className="session-view">
+          {local?.error && <div className="notice" role="alert">
+            {local.error}<button onClick={online ? settings : local.reconnect}>{online ? "打开设置" : "重新同步"}</button>
+          </div>}
+          {local && !project ? (
+            <section className="conversation empty start">
+              <div className="welcome">
+                <img src="/flight.svg" alt="" width="232" height="112" />
+                <h1>{local.loading ? "正在同步会话…" : "从一个临时项目开始"}</h1>
+                <p>选择系统临时目录中的文件夹，或直接体验本机模拟。</p>
+              </div>
+              <div className="start-actions">
+                <button disabled={local.loading || !local.available} onClick={() => local.pick()}><Icon name="folder" />打开文件夹</button>
+                <button disabled={local.loading || !local.available} onClick={() => local.pick(true)}>使用临时项目<Icon name="right" size={15} /></button>
+              </div>
+            </section>
+          ) : (
+            <Conversation key={session.id} session={session} playing={playing} suggestions={suggestions}
+              local={local} edit={edit} submit={submit} stop={stop} resume={() => playing && select(playing)}
+              details={() => setDetails(true)} settings={settings} />
+          )}
+          <footer>{online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
+            : local ? "离线模拟 · 不读取项目文件，退出后清空会话" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
         </div>
-        <section aria-label="组件状态">
-          {layers.map((layer) => (
-            <details key={layer.name}>
-              <summary>
-                <strong>{layer.name}</strong>
-                <span className="runtime">{layer.runtime}</span>
-                <span className="status">{layer.status}</span>
-              </summary>
-              <p>{layer.description}</p>
-            </details>
-          ))}
-        </section>
+        {details && !drawer && panel}
       </main>
-    </>
+      {details && drawer && !modal && (
+        <Modal side="right" title="会话详情" close={() => setDetails(false)} controls={controls}>{panel}</Modal>
+      )}
+      {compact && modal === "navigation" && (
+        <Modal key="nav" side="left" title="项目与会话" close={close} controls={controls}>{navigation}</Modal>
+      )}
+      {modal === "search" && (
+        <Modal key="search" title="搜索会话" close={close} controls={controls}>
+          <Search projects={projects} sessions={sessions} select={select} />
+        </Modal>
+      )}
+      {modal === "settings" && (
+        <Modal key="settings" title="设置" close={close} controls={controls}>
+          <Settings appearance={appearance} change={setAppearance} modifier={modifier}
+            workbench={workbench} project={project?.name} />
+        </Modal>
+      )}
+    </div>
   );
 }

@@ -24,7 +24,7 @@ $patterns = @(
 foreach ($file in $files) {
     if (Test-PrivatePath $file) { throw "Blocked private path at index entry $([array]::IndexOf($files, $file))" }
     $path = Join-Path $root $file
-    if ($file -notmatch '\.(md|jsonl?|ps1|ya?ml|toml|rs|tsx?|jsx?)$') { continue }
+    if ($file -notmatch '\.(md|jsonl?|ps1|ya?ml|toml|rs|c|m|tsx?|m?jsx?)$') { continue }
     $content = Get-Content -LiteralPath $path -Raw -Encoding utf8
     foreach ($pattern in $patterns) {
         if ($content -match $pattern) { throw "Remove possible credentials or local paths from $file" }

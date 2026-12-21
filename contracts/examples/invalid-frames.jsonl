@@ -10,3 +10,4 @@
 {"v":1,"epoch":"e1","seq":3,"from":"rust","sessionId":"s1","runId":"run1","kind":"tool.result","body":{"toolCallId":"t1","name":"workspace_read","ok":true,"result":{"text":"## 启动\r\nnpm start\r\n","sha256":"bad","readToken":"read-1"}}}
 {"v":1,"epoch":"e1","seq":0,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"new","mode":"confirm","provider":"mock","model":"fixture-v1"}}
 {"v":1,"epoch":"e1","seq":2,"from":"rust","sessionId":"s1","runId":"run1","kind":"approval.decide","body":{"text":"把 README.md 中的 npm start 改成 npm run dev。"}}
+{"v":1,"epoch":"e9","seq":1,"from":"rust","sessionId":"s9","kind":"session.open","body":{"intent":"new","mode":"read","provider":"openai","model":"gpt-5-mini","apiKey":"not-a-credential"}}
