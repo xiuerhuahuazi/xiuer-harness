@@ -1,0 +1,9 @@
+{"v":1,"epoch":"e9","seq":1,"from":"rust","sessionId":"s9","kind":"session.open","body":{"intent":"new","mode":"read","provider":"openai","model":"gpt-5-mini"}}
+{"v":1,"epoch":"e9","seq":1,"from":"pi","sessionId":"s9","kind":"session.ready","body":{"sdkVersion":"1.10.0","piSessionId":"pi9","provider":"openai","model":"gpt-5-mini","activeTools":["workspace_list","workspace_read"],"historyTruncated":false}}
+{"v":1,"epoch":"e9","seq":2,"from":"rust","sessionId":"s9","runId":"run9","kind":"run.start","body":{"text":"请只回复「连接成功」。"}}
+{"v":1,"epoch":"e9","seq":2,"from":"pi","sessionId":"s9","runId":"run9","kind":"run.started","body":{}}
+{"v":1,"epoch":"e9","seq":3,"from":"pi","sessionId":"s9","runId":"run9","kind":"text.delta","body":{"messageId":"m9","delta":"连接成功"}}
+{"v":1,"epoch":"e9","seq":4,"from":"pi","sessionId":"s9","runId":"run9","kind":"message.final","body":{"messageId":"m9","text":"连接成功"}}
+{"v":1,"epoch":"e9","seq":5,"from":"pi","sessionId":"s9","runId":"run9","kind":"run.settled","body":{"outcome":"completed"}}
+{"v":1,"epoch":"e9","seq":3,"from":"rust","sessionId":"s9","kind":"session.close","body":{}}
+{"v":1,"epoch":"e9","seq":6,"from":"pi","sessionId":"s9","kind":"session.closed","body":{}}
