@@ -10,13 +10,13 @@ pub fn create_practice() -> Result<PathBuf> {
     let path = std::env::temp_dir()
         .canonicalize()?
         .join(format!("{PREFIX}{}", hex(&bytes)));
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
     }
-    builder.create(&path)?;
+    #[cfg(windows)]
+    fs::create_dir(&path)?;
     let mut file = File::create_new(path.join("README.md"))?;
     file.write_all("## 启动\nnpm start\n".as_bytes())?;
     file.sync_all()?;
