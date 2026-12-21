@@ -1,4 +1,5 @@
-//! In-process session projections. The UI can reconnect without starting a second run.
+//! Live projections and durable session ownership. Restoring a view never starts a run.
+use crate::provider::Archive;
 use crate::{
     Event, Fault, Outcome, Runtime,
     protocol::id,
@@ -11,6 +12,7 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
+pub use xiuer_store::{Index, Workspace};
 
 const HISTORY: usize = 128;
 type Sink = Box<dyn Fn(Change) -> bool + Send>;
@@ -21,10 +23,24 @@ pub enum Error {
     Busy,
     Consent,
     Credentials,
+    History,
+    Review,
+    Workspace,
+    Database,
     Model,
     Storage,
     Resync,
     Unavailable,
+}
+
+impl From<xiuer_store::Error> for Error {
+    fn from(e: xiuer_store::Error) -> Self {
+        if e == xiuer_store::Error::Review {
+            Self::Review
+        } else {
+            Self::Database
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -38,6 +54,29 @@ pub struct RunState {
 }
 
 impl RunState {
+    fn recovered(run: xiuer_store::Run) -> Self {
+        let (state, reason) = match run.state.as_str() {
+            "completed" => ("completed", None),
+            "cancelled" => ("cancelled", Some("任务已停止。")),
+            "failed" => (
+                "failed",
+                Some(provider::failure_message(
+                    run.error.as_deref().unwrap_or_default(),
+                )),
+            ),
+            _ => (
+                "interrupted",
+                Some("上次任务已中断。仅恢复已完成的历史，未重新发送。"),
+            ),
+        };
+        Self {
+            run_id: run.id,
+            state,
+            reason,
+            stop_requested: run.stopped,
+            attempt: None,
+        }
+    }
     pub fn active(&self) -> bool {
         matches!(self.state, "starting" | "running" | "cancelling")
     }
@@ -63,6 +102,10 @@ pub struct Snapshot {
     pub revision: u64,
     pub run: Option<RunState>,
     pub messages: Vec<Message>,
+    pub history_truncated: bool,
+    pub history_error: bool,
+    pub workspace_available: bool,
+    pub updated_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,7 +135,21 @@ pub enum Update {
     Final { message_id: String, text: String },
 }
 
+struct Durable {
+    index: Index,
+    pi_id: String,
+    identity: String,
+    has_history: bool,
+    unread: bool,
+}
+
+pub struct ClearTicket {
+    id: String,
+    revision: u64,
+}
+
 struct Session {
+    durable: Option<Durable>,
     snapshot: Snapshot,
     cwd: PathBuf,
     // Map an accepted client request to its original user message and last known state.
@@ -102,6 +159,35 @@ struct Session {
 }
 
 impl Session {
+    fn archive(&self, request: Option<&str>) -> Result<Option<Archive>, Error> {
+        let Some(d) = &self.durable else {
+            return Ok(None);
+        };
+        let path = d
+            .index
+            .tree(&self.snapshot.session_id)
+            .map_err(|_| Error::History)?;
+        let resume = path.try_exists().map_err(|_| Error::History)?;
+        if !resume && d.has_history {
+            return Err(Error::History);
+        }
+        Ok(Some(Archive {
+            path,
+            pi_id: d.pi_id.clone(),
+            workspace: self.snapshot.workspace_id.clone(),
+            resume,
+            inspect: request.is_none(),
+            index: d.index.clone(),
+            request: request.unwrap_or_default().to_owned(),
+            revision: self.snapshot.revision + 1,
+        }))
+    }
+
+    fn workspace_available(&self) -> bool {
+        self.durable
+            .as_ref()
+            .is_none_or(|d| xiuer_store::identity(&self.cwd).is_ok_and(|id| id == d.identity))
+    }
     fn active(&self) -> bool {
         self.snapshot.run.as_ref().is_some_and(RunState::active)
     }
@@ -174,6 +260,7 @@ impl Session {
         {
             return;
         }
+        let mut code = None;
         match event {
             Event::Started => run.state = "running",
             Event::Retrying { attempt, .. } => run.attempt = Some(attempt),
@@ -188,7 +275,11 @@ impl Session {
                 (run.state, run.reason) = match outcome {
                     Outcome::Completed | Outcome::Handled => ("completed", None),
                     Outcome::Cancelled => ("cancelled", Some("任务已停止。")),
-                    Outcome::Failed(code) => ("failed", Some(provider::failure_message(&code))),
+                    Outcome::Failed(failure) => {
+                        let reason = provider::failure_message(&failure);
+                        code = Some(failure);
+                        ("failed", Some(reason))
+                    }
                     Outcome::Interrupted(fault) => (
                         "interrupted",
                         Some(match fault {
@@ -202,12 +293,35 @@ impl Session {
                 };
             }
         }
+        if let Some(d) = &mut self.durable {
+            if run.state == "completed" {
+                d.has_history = true;
+            }
+            match d.index.update(
+                &self.snapshot.session_id,
+                run_id,
+                run.state,
+                run.stop_requested,
+                code.as_deref(),
+                self.snapshot.revision + 1,
+            ) {
+                Ok(at) => self.snapshot.updated_at = Some(at),
+                Err(_) => {
+                    self.snapshot.history_error = true;
+                    if !run.active() {
+                        run.state = "interrupted";
+                        run.reason = Some("无法保存本机会话状态，请检查磁盘空间和访问权限。");
+                    }
+                }
+            }
+        }
         self.changed(None);
     }
 }
 
 #[derive(Default)]
 struct Store {
+    index: Option<Index>,
     sessions: Vec<Session>,
     // One online provider and one disclosure version in this process.
     openai_consent: HashSet<String>,
@@ -223,7 +337,7 @@ impl Store {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Sessions(Arc<Mutex<Store>>);
 
 pub struct CredentialChange(Arc<Mutex<Store>>);
@@ -241,6 +355,153 @@ impl Drop for CredentialChange {
 }
 
 impl Sessions {
+    pub fn restore(index: Index) -> Result<Self, Error> {
+        let workspaces = index.workspaces()?;
+        let mut sessions = vec![];
+        for row in index.sessions()? {
+            let project = workspaces
+                .iter()
+                .find(|w| w.id == row.workspace_id)
+                .ok_or(Error::Database)?;
+            let run = index.latest(&row.id)?.map(RunState::recovered);
+            let selection = Model::stored(&row.provider, &row.model)?;
+            let snapshot = Snapshot {
+                session_id: row.id,
+                workspace_id: row.workspace_id,
+                selection,
+                revision: row.revision,
+                title: "新会话".into(),
+                run,
+                messages: vec![],
+                history_truncated: false,
+                history_error: false,
+                workspace_available: xiuer_store::identity(&project.root)
+                    .is_ok_and(|id| id == project.identity),
+                updated_at: Some(row.updated_at),
+            };
+            sessions.push(Session {
+                snapshot,
+                cwd: project.root.clone(),
+                durable: Some(Durable {
+                    index: index.clone(),
+                    pi_id: row.pi_id,
+                    identity: project.identity.clone(),
+                    has_history: row.has_history,
+                    unread: true,
+                }),
+                requests: HashMap::new(),
+                history: VecDeque::new(),
+                listener: None,
+            });
+        }
+        Ok(Self(Arc::new(Mutex::new(Store {
+            index: Some(index),
+            sessions,
+            ..Store::default()
+        }))))
+    }
+
+    pub fn read(&self, runtime: &Runtime, session: &str) -> Result<Snapshot, Error> {
+        let (config, revision) = {
+            let mut store = self.0.lock().unwrap();
+            let s = store.session(session)?;
+            s.snapshot.workspace_available = s.workspace_available();
+            if !s.durable.as_ref().is_some_and(|d| d.unread) {
+                return Ok(s.snapshot.clone());
+            }
+            let archive = match s.archive(None) {
+                Ok(Some(a)) if a.resume => a,
+                result => {
+                    s.snapshot.history_error = result.is_err();
+                    if let Some(d) = &mut s.durable {
+                        d.unread = false;
+                    }
+                    return Ok(s.snapshot.clone());
+                }
+            };
+            (
+                Launch {
+                    model: s.snapshot.selection,
+                    cwd: s.cwd.clone(),
+                    key: None,
+                    archive: Some(archive),
+                },
+                s.snapshot.revision,
+            )
+        };
+        let history = runtime.inspect(session, &config);
+        let mut store = self.0.lock().unwrap();
+        let s = store.session(session)?;
+        if s.snapshot.revision != revision || !s.durable.as_ref().is_some_and(|d| d.unread) {
+            return Ok(s.snapshot.clone());
+        }
+        if let Some(d) = &mut s.durable {
+            d.unread = false;
+        }
+        match history {
+            Ok((messages, truncated)) => {
+                if let Some(first) = messages.iter().find(|m| m.role == "user") {
+                    s.snapshot.title = first
+                        .text
+                        .trim()
+                        .lines()
+                        .next()
+                        .unwrap_or("新会话")
+                        .chars()
+                        .take(32)
+                        .collect();
+                }
+                s.snapshot.messages = messages;
+                s.snapshot.history_truncated = truncated;
+            }
+            Err(_) => s.snapshot.history_error = true,
+        }
+        Ok(s.snapshot.clone())
+    }
+
+    pub fn prepare_clear(&self, session: &str) -> Result<ClearTicket, Error> {
+        let mut store = self.0.lock().unwrap();
+        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+            return Err(Error::Busy);
+        }
+        let s = store.session(session)?;
+        let d = s.durable.as_ref().ok_or(Error::BadRequest)?;
+        d.index.can_clear(session)?;
+        Ok(ClearTicket {
+            id: session.to_owned(),
+            revision: s.snapshot.revision,
+        })
+    }
+
+    pub fn clear(
+        &self,
+        runtime: &Runtime,
+        ticket: ClearTicket,
+        confirmed: bool,
+    ) -> Result<bool, Error> {
+        if !confirmed {
+            return Ok(false);
+        }
+        let mut store = self.0.lock().unwrap();
+        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+            return Err(Error::Busy);
+        }
+        let s = store.session(&ticket.id)?;
+        if s.snapshot.revision != ticket.revision {
+            return Err(Error::Resync);
+        }
+        let d = s.durable.as_ref().ok_or(Error::BadRequest)?;
+        d.index.can_clear(&ticket.id)?;
+        runtime
+            .invalidate(vec![ticket.id.clone()])
+            .map_err(|_| Error::Unavailable)?;
+        d.index.clear(&ticket.id)?;
+        store
+            .sessions
+            .retain(|s| s.snapshot.session_id != ticket.id);
+        Ok(true)
+    }
+
     pub fn open(&self, workspace_id: &str) -> Result<Snapshot, Error> {
         self.open_model(workspace_id, PathBuf::new(), MOCK)
     }
@@ -252,7 +513,8 @@ impl Sessions {
         model: Model,
     ) -> Result<Snapshot, Error> {
         let selection = Model::resolve(model.provider, model.model)?;
-        let snapshot = Snapshot {
+        let mut store = self.0.lock().unwrap();
+        let mut snapshot = Snapshot {
             session_id: id().map_err(|_| Error::Unavailable)?,
             workspace_id: workspace_id.to_owned(),
             selection,
@@ -260,11 +522,44 @@ impl Sessions {
             revision: 0,
             run: None,
             messages: vec![],
+            history_truncated: false,
+            history_error: false,
+            workspace_available: true,
+            updated_at: None,
         };
-        self.0.lock().unwrap().sessions.insert(
+        let durable =
+            if let Some(index) = store.index.as_ref().filter(|_| !cwd.as_os_str().is_empty()) {
+                let workspace = index
+                    .workspaces()?
+                    .into_iter()
+                    .find(|w| w.id == workspace_id && w.root == cwd)
+                    .ok_or(Error::Workspace)?;
+                if xiuer_store::identity(&cwd).ok() != Some(workspace.identity.clone()) {
+                    return Err(Error::Workspace);
+                }
+                let pi_id = id().map_err(|_| Error::Unavailable)?;
+                snapshot.updated_at = Some(index.create(
+                    &snapshot.session_id,
+                    workspace_id,
+                    &pi_id,
+                    selection.provider,
+                    selection.model,
+                )?);
+                Some(Durable {
+                    index: index.clone(),
+                    pi_id,
+                    identity: workspace.identity,
+                    has_history: false,
+                    unread: false,
+                })
+            } else {
+                None
+            };
+        store.sessions.insert(
             0,
             Session {
                 snapshot: snapshot.clone(),
+                durable,
                 cwd,
                 requests: HashMap::new(),
                 history: VecDeque::new(),
@@ -294,6 +589,13 @@ impl Sessions {
             runtime
                 .invalidate(vec![session.to_owned()])
                 .map_err(|_| Error::Unavailable)?;
+            if let Some(d) = &s.durable {
+                s.snapshot.updated_at = Some(d.index.configure(
+                    session,
+                    selection.model,
+                    s.snapshot.revision + 1,
+                )?);
+            }
             s.snapshot.selection = selection;
             s.snapshot.revision += 1;
             s.history.clear();
@@ -439,6 +741,20 @@ impl Sessions {
         }
         let mut store = self.0.lock().unwrap();
         let s = store.session(session)?;
+        if let Some(d) = &s.durable {
+            match d.index.replay(session, request, text) {
+                Ok(Some(previous)) => {
+                    return Ok(s
+                        .requests
+                        .get(request)
+                        .map(|(_, state)| state.clone())
+                        .unwrap_or_else(|| RunState::recovered(previous)));
+                }
+                Err(xiuer_store::Error::Unsafe) => return Err(Error::BadRequest),
+                Err(e) => return Err(e.into()),
+                Ok(None) => (),
+            }
+        }
         // Replays remain valid while this or another session is busy.
         if let Some((index, accepted)) = s.requests.get(request) {
             if s.snapshot.messages[*index].text != text {
@@ -456,7 +772,14 @@ impl Sessions {
             return Err(Error::Busy);
         }
         let s = store.session(session)?;
-        let model = s.snapshot.selection;
+        if s.snapshot.history_error || s.durable.as_ref().is_some_and(|d| d.unread) {
+            return Err(Error::History);
+        }
+        if !s.workspace_available() {
+            return Err(Error::Workspace);
+        }
+        let archive = s.archive(Some(request))?;
+        let model = Model::resolve(s.snapshot.selection.provider, s.snapshot.selection.model)?;
         let cwd = s.cwd.clone();
         let workspace = s.snapshot.workspace_id.clone();
         let key = if model.online() {
@@ -477,9 +800,19 @@ impl Sessions {
         };
         let s = store.session(session)?;
         let run = runtime
-            .start_for(Some(session.to_owned()), text, Launch { model, cwd, key })
+            .start_for(
+                Some(session.to_owned()),
+                text,
+                Launch {
+                    model,
+                    cwd,
+                    key,
+                    archive,
+                },
+            )
             .map_err(|e| match e {
                 Fault::Busy => Error::Busy,
+                Fault::Storage => Error::Database,
                 Fault::BadRequest => Error::BadRequest,
                 _ => Error::Unavailable,
             })?;
@@ -496,7 +829,7 @@ impl Sessions {
         let key = request.to_owned();
         let task_id = run_id.clone();
         // Hold the book lock through registration, including very fast fixture responses.
-        if thread::Builder::new()
+        let task = thread::Builder::new()
             .name("session-events".into())
             .spawn(move || {
                 for event in run.events {
@@ -507,12 +840,22 @@ impl Sessions {
                         *last = s.snapshot.run.clone().unwrap();
                     }
                 }
-            })
-            .is_err()
-        {
+            });
+        let Ok(task) = task else {
             runtime.cancel(&run_id);
+            if let Some(d) = &s.durable {
+                d.index.update(
+                    session,
+                    &run_id,
+                    "interrupted",
+                    true,
+                    None,
+                    s.snapshot.revision + 1,
+                )?;
+            }
             return Err(Error::Unavailable);
-        }
+        };
+        runtime.track_consumer(task);
         let user = Message {
             role: "user",
             run_id: run_id.clone(),

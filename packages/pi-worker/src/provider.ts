@@ -48,6 +48,7 @@ export function fixtureResponse() {
 
 type Options = {
   cwd: string; agentDir: string; provider: string; model: string; key?: string;
+  manager?: SessionManager; inspect?: boolean;
   requestTool(name: string, path: string): Promise<never>;
 };
 type Emit = (kind: "text.delta" | "message.final", body: object) => void;
@@ -58,7 +59,7 @@ export async function openProvider(options: Options) {
   if (!offline && (provider !== "openai" || !["gpt-5-mini", "gpt-4.1-mini"].includes(id))) {
     throw new ProviderFailure("MODEL_UNAVAILABLE");
   }
-  if (!offline && !options.key) throw new ProviderFailure("AUTH_REQUIRED");
+  if (!offline && !options.key && !options.inspect) throw new ProviderFailure("AUTH_REQUIRED");
 
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsPath: null,
@@ -71,7 +72,7 @@ export async function openProvider(options: Options) {
         contextWindow: 32768, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
     });
   }
-  await runtime.setRuntimeApiKey(provider, offline ? "offline-fixture" : options.key!);
+  if (!options.inspect) await runtime.setRuntimeApiKey(provider, offline ? "offline-fixture" : options.key!);
   const model = runtime.getModel(provider, id);
   if (!model || model.api !== "openai-responses" || (!offline && model.baseUrl !== endpoint)) {
     throw new ProviderFailure("MODEL_UNAVAILABLE");
@@ -83,7 +84,7 @@ export async function openProvider(options: Options) {
   }));
   const { session, modelFallbackMessage } = await createAgentSession({
     cwd, agentDir, model, modelRuntime: runtime, thinkingLevel: "off",
-    resourceLoader: resources(), sessionManager: SessionManager.inMemory(cwd),
+    resourceLoader: resources(), sessionManager: options.manager ?? SessionManager.inMemory(cwd),
     settingsManager: SettingsManager.inMemory({
       cacheWarming: "off", compaction: { enabled: false }, retry: { enabled: false },
     }),
@@ -102,7 +103,7 @@ export async function openProvider(options: Options) {
   let stopped = false;
   // Keep logical cwd for Pi, but exclude Pi's auto-generated cwd and environment sections from the wire.
   session.agent.streamFunction = (selected, context, streamOptions) => {
-    if (selected.id !== id || selected.provider !== provider || stopped) throw new ProviderFailure("MODEL_UNAVAILABLE");
+    if (options.inspect || selected.id !== id || selected.provider !== provider || stopped) throw new ProviderFailure("MODEL_UNAVAILABLE");
     const messages = context.messages.map(m => m.role === "system"
       ? { ...m, content: prompt, sections: undefined } : m);
     return runtime.streamSimple(model, { messages }, {

@@ -47,6 +47,15 @@ impl Model {
             .ok_or(Error::Model)
     }
 
+    // Keep previously created demo sessions readable even when the build hides their models.
+    pub(crate) fn stored(provider: &str, model: &str) -> Result<Self, Error> {
+        [MOCK, TEST]
+            .into_iter()
+            .chain(OPENAI.iter().copied())
+            .find(|p| p.provider == provider && p.model == model)
+            .ok_or(Error::Model)
+    }
+
     pub fn online(self) -> bool {
         self.provider == "openai"
     }
@@ -57,10 +66,24 @@ pub(crate) struct Launch {
     pub model: Model,
     pub cwd: PathBuf,
     pub key: Option<String>,
+    pub archive: Option<Archive>,
+}
+
+pub(crate) struct Archive {
+    pub path: PathBuf,
+    pub pi_id: String,
+    pub workspace: String,
+    pub resume: bool,
+    pub inspect: bool,
+    pub index: xiuer_store::Index,
+    pub request: String,
+    pub revision: u64,
 }
 
 pub(crate) fn failure_message(code: &str) -> &'static str {
     match code {
+        "SESSION_UNAVAILABLE" => "历史文件缺失或与本机会话不匹配，已阻止发送。",
+        "IO_ERROR" => "保存本机会话失败，请检查磁盘空间和权限。",
         "AUTH_REQUIRED" => "OpenAI 拒绝了凭据，请在设置中检查或替换密钥。",
         "MODEL_UNAVAILABLE" => "当前模型不可用，请检查账户权限或在设置中重新选择模型。",
         "PROXY_ERROR" => "代理连接失败，请检查网络和代理设置。",

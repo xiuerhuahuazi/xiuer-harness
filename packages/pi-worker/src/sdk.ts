@@ -8,6 +8,8 @@ const key = process.env.XIUER_PROVIDER_KEY;
 delete process.env.XIUER_PROVIDER_KEY;
 const cwd = process.env.XIUER_WORKSPACE;
 const agentDir = process.env.PI_CODING_AGENT_DIR;
+const inspect = process.env.XIUER_INSPECT === "1";
+let tree: ReturnType<typeof import("./history.js").openTree>;
 let identity: { epoch: string; sessionId: string };
 let session: Awaited<ReturnType<typeof import("./provider.js").openProvider>>;
 let active: { id: string; abort: AbortController } | undefined;
@@ -40,22 +42,26 @@ async function main() {
     const { kind, runId, body } = frame;
     switch (kind) {
       case "session.open": {
-        if (body.intent !== "new" || body.mode !== "read"
+        if (body.mode !== "read"
           || typeof body.provider !== "string" || typeof body.model !== "string") fail();
         identity = { epoch: frame.epoch, sessionId: frame.sessionId };
         const { openProvider, ProviderFailure } = await import("./provider.js");
         try {
-          session = await openProvider({ cwd, agentDir, provider: body.provider, model: body.model, key, requestTool });
-          send("session.ready", session.ready);
+          const { openTree } = await import("./history.js");
+          tree = openTree(frame);
+          session = await openProvider({ cwd, agentDir, provider: body.provider, model: body.model, key, requestTool,
+            manager: tree?.manager, inspect });
+          for (const item of tree?.items ?? []) send("history.item", item);
+          send("session.ready", { ...session.ready, historyTruncated: tree?.historyTruncated ?? false });
         } catch (error) {
-          const code = error instanceof ProviderFailure ? error.code : "CONFIG_ERROR";
+          const code = error instanceof ProviderFailure ? error.code : "SESSION_UNAVAILABLE";
           send("worker.error", { code, message: "无法启动模型适配器" });
           return;
         }
         break;
       }
       case "run.start": {
-        if (active || !runId || typeof body.text !== "string" || !body.text.trim()
+        if (inspect || active || !runId || typeof body.text !== "string" || !body.text.trim()
           || Buffer.byteLength(body.text) > 32768) fail();
         active = { id: runId, abort: new AbortController() };
         send("run.started", {}, runId);
@@ -63,6 +69,10 @@ async function main() {
           .then(result => {
             if (pending.size) fail();
             active = undefined;
+            if (result.outcome === "completed" && tree) {
+              try { tree.commit(); }
+              catch { return send("run.settled", { outcome: "failed", error: { code: "IO_ERROR", message: "保存会话失败" } }, runId); }
+            }
             send("run.settled", result, runId);
           }).catch(fail);
         break;

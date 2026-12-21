@@ -7,17 +7,22 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
-use xiuer_harness::{Runtime, sessions::Sessions};
+use xiuer_harness::{
+    Runtime,
+    sessions::{Index, Sessions},
+};
 
 pub struct DesktopRuntime {
     // Drop order matters: join the supervisor and reap the worker before unlocking.
-    pub harness: Runtime,
+    pub harness: Arc<Runtime>,
+    pub index: Index,
     pub sessions: Sessions,
     vault: vault::Vault,
     projects: Vec<desktop::Project>,
     available: bool,
-    _lock: File,
+    lock: Arc<File>,
 }
 
 impl DesktopRuntime {
@@ -39,6 +44,15 @@ impl DesktopRuntime {
             TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
             TryLockError::Error(e) => e,
         })?;
+        let index = Index::open(data).map_err(|_| io::Error::other("local history unavailable"))?;
+        let sessions = Sessions::restore(index.clone())
+            .map_err(|_| io::Error::other("cannot load history index"))?;
+        let projects = index
+            .workspaces()
+            .map_err(|_| io::Error::other("cannot load projects"))?
+            .into_iter()
+            .map(desktop::Project::from)
+            .collect();
         let (node, root) = installation(resources);
         let mock = root.join("packages/pi-worker/dist/mock.js");
         let sdk = root.join("packages/pi-worker/dist/sdk.js");
@@ -56,12 +70,13 @@ impl DesktopRuntime {
         })
         .map_err(|_| io::Error::other("cannot initialize supervisor"))?;
         Ok(Self {
-            harness,
-            sessions: Sessions::default(),
+            harness: Arc::new(harness),
+            index,
+            sessions,
             vault: vault::Vault::Disabled,
-            projects: Vec::new(),
+            projects,
             available,
-            _lock: lock,
+            lock: Arc::new(lock),
         })
     }
 }

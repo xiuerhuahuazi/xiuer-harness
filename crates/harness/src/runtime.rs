@@ -10,6 +10,7 @@ use std::{
     io,
     path::PathBuf,
     process::Command,
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -22,6 +23,7 @@ const CONSUMER_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
+    Storage,
     BadRequest,
     Busy,
     Unavailable,
@@ -60,37 +62,59 @@ pub struct Run {
 }
 
 enum Control {
-    Start(Option<String>, String, Launch, Sender<Result<Run, Fault>>),
+    Start(
+        Option<String>,
+        String,
+        Box<Launch>,
+        Sender<Result<Run, Fault>>,
+    ),
     Invalidate(Vec<String>, Sender<()>),
     Cancel(String, Sender<bool>),
     Shutdown,
 }
 
 pub struct Runtime {
+    home: PathBuf,
+    launch: Arc<dyn Fn(Model) -> io::Result<Command> + Send + Sync>,
     controls: Sender<Control>,
     supervisor: Option<JoinHandle<()>>,
+    consumers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Runtime {
     /// The desktop supplies its fixed executable and adapter, never a WebView command.
-    pub fn new(launch: impl Fn() -> io::Result<Command> + Send + 'static) -> Result<Self, Fault> {
+    pub fn new(
+        launch: impl Fn() -> io::Result<Command> + Send + Sync + 'static,
+    ) -> Result<Self, Fault> {
         Self::with_adapter(PathBuf::new(), move |_| launch())
     }
 
     pub fn with_adapter(
         home: PathBuf,
-        launch: impl Fn(Model) -> io::Result<Command> + Send + 'static,
+        launch: impl Fn(Model) -> io::Result<Command> + Send + Sync + 'static,
     ) -> Result<Self, Fault> {
         let (controls, requests) = bounded(8);
         let session = id()?;
+        let launch = Arc::new(launch);
+        let spawn = launch.clone();
+        let base = home.clone();
         let supervisor = thread::Builder::new()
             .name("harness".into())
-            .spawn(move || Driver::new(session, home).serve(requests, launch))
+            .spawn(move || Driver::new(session, base).serve(requests, |m| spawn(m)))
             .map_err(|_| Fault::Unavailable)?;
         Ok(Self {
+            home,
+            launch,
             controls,
             supervisor: Some(supervisor),
+            consumers: Mutex::default(),
         })
+    }
+
+    pub(crate) fn track_consumer(&self, task: JoinHandle<()>) {
+        let mut tasks = self.consumers.lock().unwrap();
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(task);
     }
 
     pub fn start(&self, text: &str) -> Result<Run, Fault> {
@@ -101,6 +125,7 @@ impl Runtime {
                 model: MOCK,
                 cwd: PathBuf::new(),
                 key: None,
+                archive: None,
             },
         )
     }
@@ -124,9 +149,58 @@ impl Runtime {
         }
         let (tx, rx) = bounded(1);
         self.controls
-            .send(Control::Start(session, text.to_owned(), config, tx))
+            .send(Control::Start(
+                session,
+                text.to_owned(),
+                Box::new(config),
+                tx,
+            ))
             .map_err(|_| Fault::Unavailable)?;
         rx.recv().map_err(|_| Fault::Unavailable)?
+    }
+
+    // The credential-free reader cannot send run.start or displace the foreground worker.
+    pub(crate) fn inspect(
+        &self,
+        session: &str,
+        config: &Launch,
+    ) -> Result<(Vec<crate::sessions::Message>, bool), Fault> {
+        if config.key.is_some()
+            || !config
+                .archive
+                .as_ref()
+                .is_some_and(|a| a.inspect && a.resume)
+        {
+            return Err(Fault::BadRequest);
+        }
+        let mut bridge = Bridge::new(session, config.model)?;
+        let mut pipe = (self.launch)(config.model)
+            .and_then(|cmd| Pipe::spawn(cmd, config, &self.home))
+            .map_err(|_| Fault::Unavailable)?;
+        pipe.send(bridge.open(config.archive.as_ref()))?;
+        let deadline = Instant::now() + HANDSHAKE;
+        let retired = HashSet::new();
+        loop {
+            let line = pipe
+                .recv()
+                .recv_deadline(deadline)
+                .map_err(|_| Fault::Timeout)??;
+            match bridge.accept(line, &retired)? {
+                Effect::Ignore => continue,
+                Effect::Ready => break,
+                _ => return Err(Fault::Protocol),
+            }
+        }
+        pipe.send(bridge.close())?;
+        let line = pipe
+            .recv()
+            .recv_deadline(deadline)
+            .map_err(|_| Fault::Timeout)??;
+        if !matches!(bridge.accept(line, &retired)?, Effect::Closed) {
+            return Err(Fault::Protocol);
+        }
+        pipe.finish(deadline);
+        Ok((bridge.history, bridge.truncated))
     }
 
     /// A stale stop can never affect the next run.
@@ -144,6 +218,10 @@ impl Drop for Runtime {
         let _ = self.controls.send(Control::Shutdown);
         if let Some(supervisor) = self.supervisor.take() {
             let _ = supervisor.join();
+        }
+        // Flush the terminal state before the desktop releases its data directory lock.
+        for task in self.consumers.get_mut().unwrap().drain(..) {
+            let _ = task.join();
         }
     }
 }
@@ -217,7 +295,7 @@ impl Driver {
                 recv(wake) -> _ => continue,
                 recv(controls) -> command => match command {
                     Ok(Control::Start(session, text, config, reply)) => {
-                        let _ = reply.send(self.start(session, text, config, &launch));
+                        let _ = reply.send(self.start(session, text, *config, &launch));
                     }
                     Ok(Control::Invalidate(sessions, reply)) => {
                         if sessions.contains(&self.session) {
@@ -276,9 +354,9 @@ impl Driver {
         if self.worker.is_none() {
             let mut bridge = Bridge::new(&self.session, model)?;
             let pipe = launch(model)
-                .and_then(|command| Pipe::spawn(command, config, &self.home))
+                .and_then(|command| Pipe::spawn(command, &config, &self.home))
                 .map_err(|_| Fault::Unavailable)?;
-            pipe.send(bridge.open())?;
+            pipe.send(bridge.open(config.archive.as_ref()))?;
             self.deadline = Some(Instant::now() + HANDSHAKE);
             self.worker = Some(Worker {
                 pipe,
@@ -288,6 +366,23 @@ impl Driver {
             });
         }
         let epoch = self.worker.as_ref().unwrap().bridge.epoch.clone();
+        // Persist idempotency and ownership before the prompt can leave the harness.
+        if let Some(a) = config.archive
+            && a.index
+                .begin(
+                    &self.session,
+                    &run_id,
+                    &a.request,
+                    &epoch,
+                    &text,
+                    a.revision,
+                )
+                .is_err()
+        {
+            self.retire();
+            self.deadline = None;
+            return Err(Fault::Storage);
+        }
         let (tx, events) = bounded(QUEUE);
         self.job = Some(Job {
             id: run_id.clone(),
@@ -350,7 +445,9 @@ impl Driver {
             Effect::Progress(event) => self.progress(event)?,
             Effect::Reply(frame) => w.pipe.send(frame)?,
             Effect::Done(outcome) => {
-                if w.model != MOCK && matches!(outcome, Outcome::Failed(_) | Outcome::Cancelled) {
+                if matches!(outcome, Outcome::Failed(_))
+                    || (w.model != MOCK && matches!(outcome, Outcome::Cancelled))
+                {
                     self.retire();
                 }
                 self.finish(outcome);

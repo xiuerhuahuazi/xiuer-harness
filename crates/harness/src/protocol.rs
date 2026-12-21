@@ -1,4 +1,4 @@
-//! Read-only bridge v1. Verify the exact model and tool set before submitting any text.
+//! Verify the exact history binding, model and tool set before submitting any text.
 use crate::provider::Model;
 use crate::{AccessMode, Event, Fault, Outcome, wire};
 use serde_json::{Value, json};
@@ -30,6 +30,10 @@ pub enum Effect {
 
 pub struct Bridge {
     pub epoch: String,
+    pub history: Vec<crate::sessions::Message>,
+    pub truncated: bool,
+    expected_pi: Option<String>,
+    resume: bool,
     model: Model,
     session: String,
     phase: Phase,
@@ -47,6 +51,10 @@ impl Bridge {
     pub fn new(session: &str, model: Model) -> Result<Self, Fault> {
         Ok(Self {
             model,
+            history: Vec::new(),
+            truncated: false,
+            expected_pi: None,
+            resume: false,
             epoch: id()?,
             session: session.to_owned(),
             phase: Phase::Opening,
@@ -71,11 +79,17 @@ impl Bridge {
         frame
     }
 
-    pub fn open(&mut self) -> Value {
-        self.frame(
-            "session.open",
-            json!({"intent":"new","mode":"read","provider":self.model.provider,"model":self.model.model}),
-        )
+    pub fn open(&mut self, archive: Option<&crate::provider::Archive>) -> Value {
+        let mut body = json!({"intent":"new","mode":"read","provider":self.model.provider,"model":self.model.model});
+        if let Some(archive) = archive {
+            self.expected_pi = Some(archive.pi_id.clone());
+            self.resume = archive.resume;
+            if archive.resume {
+                body["intent"] = json!("resume");
+                body["piSessionId"] = json!(archive.pi_id);
+            }
+        }
+        self.frame("session.open", body)
     }
 
     pub fn start(&mut self, run: &str, text: String) -> Result<Value, Fault> {
@@ -118,7 +132,9 @@ impl Bridge {
         let kind = f["kind"].as_str().unwrap();
         let b = &f["body"];
         if kind == "worker.error" {
-            if self.phase == Phase::Opening && self.model != crate::provider::MOCK {
+            if self.phase == Phase::Opening
+                && (self.expected_pi.is_some() || self.model != crate::provider::MOCK)
+            {
                 return Ok(Effect::Done(Outcome::Failed(
                     b["code"].as_str().unwrap().into(),
                 )));
@@ -129,11 +145,34 @@ impl Bridge {
             return Err(Fault::Protocol);
         }
         match (&self.phase, kind) {
+            (Phase::Opening, "history.item") if self.resume => {
+                let message_id = b["messageId"].as_str().unwrap().to_owned();
+                if self.history.len() >= 100 || !self.finished.insert(message_id.clone()) {
+                    return Err(Fault::Protocol);
+                }
+                self.history.push(crate::sessions::Message {
+                    run_id: format!("history-{message_id}"),
+                    message_id,
+                    role: if b["role"] == "user" {
+                        "user"
+                    } else {
+                        "assistant"
+                    },
+                    text: b["text"].as_str().unwrap().to_owned(),
+                });
+                Ok(Effect::Ignore)
+            }
             (Phase::Opening, "session.ready") => {
+                self.truncated = b["historyTruncated"] == true;
                 if b["provider"] != self.model.provider
                     || b["model"] != self.model.model
                     || b["sdkVersion"] != "1.10.0"
-                    || b["historyTruncated"] != false
+                    || self
+                        .expected_pi
+                        .as_ref()
+                        .is_some_and(|id| b["piSessionId"] != *id)
+                    || (self.truncated && self.history.len() != 100)
+                    || (self.resume && self.history.is_empty())
                 {
                     return Err(Fault::Protocol);
                 }
@@ -248,6 +287,63 @@ mod tests {
         json!({"v":1,"from":"pi","epoch":epoch,"seq":1,"sessionId":"s","kind":"session.ready",
             "body":{"sdkVersion":"1.10.0","provider":"mock","model":"fixture-v1",
             "activeTools":["workspace_read","workspace_list"],"historyTruncated":false,"piSessionId":"pi"}})
+    }
+
+    #[test]
+    fn a08_reject_duplicate_excess_or_misbound_history_before_ready() {
+        for case in [
+            "duplicate",
+            "excess",
+            "mismatch",
+            "truncation",
+            "new",
+            "missing",
+        ] {
+            let mut bridge = Bridge::new("s", crate::provider::MOCK).unwrap();
+            bridge.resume = case != "new";
+            bridge.expected_pi = Some("pi".into());
+            let retired = HashSet::new();
+            let count = match case {
+                "missing" => 0,
+                "duplicate" => 2,
+                "excess" => 101,
+                _ => 1,
+            };
+            let mut rejected = false;
+            for seq in 1..=count {
+                let message = if case == "duplicate" { 1 } else { seq };
+                let frame = json!({"v":1,"epoch":bridge.epoch,"seq":seq,"from":"pi","sessionId":"s","kind":"history.item",
+                    "body":{"messageId":format!("m{message}"),"role":"user","text":"test"}});
+                if matches!(
+                    bridge.accept(serde_json::to_vec(&frame).unwrap(), &retired),
+                    Err(Fault::Protocol)
+                ) {
+                    rejected = true;
+                    break;
+                }
+            }
+            if matches!(case, "new" | "duplicate" | "excess") {
+                assert!(rejected, "{case}");
+            } else {
+                assert!(!rejected, "{case}");
+                let mut data = ready(&bridge.epoch);
+                data["seq"] = json!(count + 1);
+                if case == "mismatch" {
+                    data["body"]["piSessionId"] = json!("other");
+                }
+                if case == "truncation" {
+                    data["body"]["historyTruncated"] = json!(true);
+                }
+                assert!(
+                    matches!(
+                        bridge.accept(serde_json::to_vec(&data).unwrap(), &retired),
+                        Err(Fault::Protocol)
+                    ),
+                    "{case}"
+                );
+            }
+            assert_eq!(bridge.start("r", "blocked".into()), Err(Fault::Busy));
+        }
     }
 
     #[test]

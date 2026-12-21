@@ -80,6 +80,8 @@ export function App({ workbench, platform, desktopWindow }: {
   const panel = (
     <Details session={session} project={project?.name ?? "尚未选择"} path={project?.path}
       local={!!local} close={() => setDetails(false)}
+      clear={local && session.id ? async () => { if (await local.clear()) setDetails(false); } : undefined}
+      clearDisabled={!!(playing || local?.sending || local?.loading || local?.updating)}
       dragRegion={mac ? dragRegion : undefined}
       stop={drawer && playing === session.id ? stop : undefined} />
   );
@@ -131,7 +133,7 @@ export function App({ workbench, platform, desktopWindow }: {
               details={() => setDetails(true)} settings={settings} />
           )}
           <footer>{online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
-            : local ? "离线模拟 · 不读取项目文件，退出后清空会话" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
+            : local ? "离线模拟 · 历史仅保存在本机，不读取项目文件" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
         </div>
         {details && !drawer && panel}
       </main>

@@ -21,7 +21,7 @@ pub struct Pipe {
 impl Pipe {
     pub fn spawn(
         mut command: Command,
-        config: crate::provider::Launch,
+        config: &crate::provider::Launch,
         home: &std::path::Path,
     ) -> io::Result<Self> {
         if !std::path::Path::new(command.get_program()).is_absolute()
@@ -30,7 +30,7 @@ impl Pipe {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         command.env_clear();
-        if config.model != crate::provider::MOCK {
+        if config.model != crate::provider::MOCK || config.archive.is_some() {
             if !config.cwd.is_absolute() || !home.is_absolute() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
@@ -39,11 +39,20 @@ impl Pipe {
                 .env("USERPROFILE", home)
                 .env("PI_CODING_AGENT_DIR", home.join("agent"))
                 .env("PI_OFFLINE", "1")
-                .env("XIUER_WORKSPACE", config.cwd);
-            if config.model.online() {
+                .env("XIUER_WORKSPACE", &config.cwd);
+            if let Some(archive) = &config.archive {
+                command
+                    .env("XIUER_TREE", &archive.path)
+                    .env("XIUER_PI_ID", &archive.pi_id)
+                    .env("XIUER_WORKSPACE_ID", &archive.workspace);
+                if archive.inspect {
+                    command.env("XIUER_INSPECT", "1");
+                }
+            }
+            if config.model.online() && !config.archive.as_ref().is_some_and(|a| a.inspect) {
                 command.env(
                     "XIUER_PROVIDER_KEY",
-                    config.key.ok_or(io::ErrorKind::PermissionDenied)?,
+                    config.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?,
                 );
             }
         }

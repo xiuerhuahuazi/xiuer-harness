@@ -28,6 +28,10 @@ export type Message = {
 
 export type Session = {
   selection?: Selection;
+  historyTruncated?: boolean;
+  historyError?: boolean;
+  workspaceAvailable?: boolean;
+  updatedAt?: string;
   run?: RunState | null;
   id: string;
   projectId: string;
@@ -47,6 +51,8 @@ export interface Workbench {
   playing?: string;
   local?: {
     providers?: Providers;
+    historyPath?: string;
+    clear(): Promise<boolean>;
     allowed: boolean;
     updating: boolean;
     refreshProviders(): void;

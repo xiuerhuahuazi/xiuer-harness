@@ -30,6 +30,7 @@ function bridge(overrides: Partial<typeof nativeBridge>): typeof nativeBridge {
     async credential() { throw new Error("unexpected credential change"); },
     async configure() { throw new Error("unexpected model change"); },
     async decide() { throw new Error("unexpected consent"); },
+    async clear() { throw new Error("unexpected clear"); },
     async pick() { return null; },
     async open() { return blank; },
     async snapshot() { return blank; },
@@ -209,4 +210,52 @@ test("A06 switching providers isolates history and drafts, consent alone does no
   client.snapshot().select("a");
   assert.equal(client.snapshot().session.draft, "原会话的草稿");
   assert.deepEqual(client.snapshot().session.messages, after.messages);
+});
+
+test("A09 a cancelled dialog keeps both drafts, confirmed clear ignores late events and selects the remaining session", async () => {
+  const targets: string[] = [];
+  let late: (change: Change) => void = () => {};
+  const client = new LocalClient(bridge({
+    async list() {
+      return { projects: [project], sessionIds: ["a", "b"], activeSessionId: null, available: true,
+        defaultModel, grants: [], historyPath: "private/history" };
+    },
+    async snapshot(id) { return { ...after, sessionId: id }; },
+    async subscribe(id, _, receive) { if (id === "a") late = receive; return null; },
+    async clear(id) { targets.push(id); return { cleared: targets.length > 1 }; },
+  }));
+  await client.restore();
+  assert.equal(client.snapshot().local?.historyPath, "private/history");
+  client.snapshot().edit("草稿一");
+  client.snapshot().select("b");
+  client.snapshot().edit("草稿二");
+  client.snapshot().select("a");
+  assert.equal(await client.snapshot().local!.clear(), false);
+  assert.equal(client.snapshot().session.draft, "草稿一");
+  assert.equal(client.snapshot().sessions.length, 2);
+  assert.equal(await client.snapshot().local!.clear(), true);
+  late({ ...final, revision: 7 });
+  assert.deepEqual(targets, ["a", "a"]);
+  assert.deepEqual(client.snapshot().sessions.map(s => s.id), ["b"]);
+  assert.equal(client.snapshot().session.draft, "草稿二");
+});
+
+test("A08 blocked sessions render recovery status and cannot submit a previous prompt on interruption", async () => {
+  for (const flags of [{ historyError: true }, { workspaceAvailable: false }]) {
+    let starts = 0;
+    const client = new LocalClient(bridge({
+      async snapshot() { return { ...after, ...flags, historyTruncated: true,
+        run: { ...running, runId: "interrupted", state: "interrupted", reason: "上次任务已中断" } }; },
+      async start() { starts++; return running; },
+    }));
+    await client.restore();
+    const html = renderToStaticMarkup(<App platform="Win32" workbench={client.snapshot()} />);
+    assert.match(html, /最近 100 条消息.*完整回答.*上次任务已中断/);
+    assert.match(html, flags.historyError ? /无法核对本机历史/ : /项目已移动或被替换/);
+    assert.doesNotMatch(html, /放回输入框/);
+    client.snapshot().edit("保留");
+    await client.submit(client.snapshot().session);
+    assert.equal(starts, 0);
+    assert.equal(client.snapshot().session.draft, "保留");
+  }
 });

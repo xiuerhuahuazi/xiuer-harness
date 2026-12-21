@@ -19,7 +19,7 @@ export function Conversation({
   const error = draftError(draft);
   const active = playing === session.id;
   const online = session.selection?.provider === "openai";
-  const locked = !!(playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
+  const locked = !!(session.historyError || session.workspaceAvailable === false || playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
   const stopTitle = online ? "停止任务" : "停止模拟";
   const composing = useRef(false);
 
@@ -40,7 +40,8 @@ export function Conversation({
       {empty ? (
         <div className="welcome">
           <img src="/flight.svg" alt="" width="232" height="112" />
-          <h1>今天想做点什么？</h1>
+          <h1>{session.historyError ? "无法恢复会话" : session.run?.state === "interrupted" ? "上次任务已中断" : "今天想做点什么？"}</h1>
+          {session.run?.reason && <p className="empty-reason">{session.run.reason}</p>}
         </div>
       ) : (
         <div ref={timeline} className="timeline" role="log" aria-label="消息记录"
@@ -49,6 +50,7 @@ export function Conversation({
             follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 60;
           }}>
           <div className="column">
+            {session.historyTruncated && <p className="history-limit">仅展示当前分支最近 100 条消息</p>}
             {messages.map((message, index) => (
               <article key={message.messageId ? [message.runId, message.role, message.messageId].join("/") : index} className={message.role}>
                 {message.role === "assistant" && (
@@ -64,9 +66,10 @@ export function Conversation({
             {!active && session.run?.reason && <div className="outcome" role="status">
               {session.run.reason}
               {online && <button onClick={settings}>打开设置</button>}
-              {["failed", "interrupted"].includes(session.run.state) && !draft && (
+              {["failed", "interrupted"].includes(session.run.state) && !draft
+                && messages.some(m => m.role === "user" && m.runId === session.run?.runId) && (
                 <button onClick={() => {
-                  edit(messages.findLast(item => item.role === "user")?.text ?? "");
+                  edit(messages.findLast(item => item.role === "user" && item.runId === session.run?.runId)?.text ?? "");
                   field.current?.focus();
                 }}>放回输入框</button>
               )}
@@ -75,6 +78,12 @@ export function Conversation({
         </div>
       )}
       <div className="column input-area">
+        {session.workspaceAvailable === false && <p className="history-warning" role="alert">
+          项目已移动或被替换，历史仍可查看。请重新选择项目。
+        </p>}
+        {session.historyError && <p className="history-warning" role="alert">
+          无法核对本机历史，已暂停发送。请检查历史目录或新建会话。
+        </p>}
         {playing && !active && (
           <button className="resume" onClick={resume}>返回运行中会话<Icon name="right" size={14} /></button>
         )}

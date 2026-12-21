@@ -7,10 +7,12 @@ const scenario = process.argv[3];
 assert.equal(process.env.NODE_OPTIONS, undefined);
 assert.equal(process.env.OPENAI_API_KEY, undefined);
 assert.equal(process.env.HTTPS_PROXY, undefined);
-assert.equal(process.env.XIUER_PROVIDER_KEY, expected);
+const inspecting = process.env.XIUER_INSPECT === "1";
+assert.equal(process.env.XIUER_PROVIDER_KEY, inspecting ? undefined : expected);
 assert.ok(!process.argv.join(" ").includes(expected));
 let calls = 0;
 globalThis.fetch = async (url, init) => {
+  if (inspecting) process.exit(1);
   assert.equal(process.env.XIUER_PROVIDER_KEY, undefined);
   assert.equal(new Headers(init.headers).get("authorization"), "Bearer " + expected);
   assert.equal(String(url), "https://api.openai.com/v1/responses");

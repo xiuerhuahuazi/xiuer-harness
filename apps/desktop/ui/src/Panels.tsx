@@ -36,13 +36,15 @@ export function Modal({ title, side, children, close, controls }: {
   );
 }
 
-export function Details({ project, session, close, stop, dragRegion, path, local }: {
+export function Details({ project, session, close, stop, dragRegion, path, local, clear, clearDisabled }: {
   project: string;
   path?: string;
   local?: boolean;
   session: Session;
   close: () => void;
   stop?: () => void;
+  clear?: () => Promise<void>;
+  clearDisabled?: boolean;
   dragRegion?: "deep";
 }) {
   const online = session.selection?.provider === "openai";
@@ -69,6 +71,10 @@ export function Details({ project, session, close, stop, dragRegion, path, local
       <p>{online ? "已选择 OpenAI API。授权后发送对话可能产生费用，当前未开放文件读取。"
         : local ? "临时目录只用于标识项目。模拟进程不读取文件，也不会连接在线模型。"
         : "当前为离线预览。项目和回复均为示例，未打开本机目录，也不会向模型发送内容。"}</p>
+      {clear && <div className="clear-section">
+        <button className="clear-history" onClick={clear} disabled={clearDisabled}>清除本机会话</button>
+        <p>{clearDisabled ? "请等待任务或设置操作结束。" : "仅清除当前会话。系统将再次确认。"}</p>
+      </div>}
     </aside>
   );
 }
@@ -80,7 +86,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
   change: (next: Appearance) => void;
   modifier: string;
 }) {
-  const [general, setGeneral] = useState(false);
+  const [tab, setTab] = useState<"models" | "general" | "history">("models");
   const { local, session, playing } = workbench;
   const catalog = local?.providers;
   const online = session.selection?.provider === "openai";
@@ -88,10 +94,18 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
   return (
     <>
       {local && <div className="settings-tabs">
-        <button onClick={() => setGeneral(false)} aria-pressed={!general}>模型与授权</button>
-        <button onClick={() => setGeneral(true)} aria-pressed={general}>外观与快捷键</button>
+        <button onClick={() => setTab("models")} aria-pressed={tab === "models"}>模型与授权</button>
+        <button onClick={() => setTab("history")} aria-pressed={tab === "history"}>本机历史</button>
+        <button onClick={() => setTab("general")} aria-pressed={tab === "general"}>外观与快捷键</button>
       </div>}
-      {local && !general ? <section className="provider-settings" aria-busy={local.updating}>
+      {local && tab === "history" ? <section className="history-settings">
+        <h3>存储位置</h3>
+        <code>{local.historyPath ?? "本机历史目录不可用"}</code>
+        <p>SQLite 索引和 Pi 会话树只保存在本机。历史可能包含提示词、回复和代码片段，保留到你主动清除。</p>
+        <h3>恢复与清除</h3>
+        <p>重启后显示当前分支最近 100 条消息。仅查看不会请求模型。草稿和发送授权在退出时清空，系统密钥仍会保留。</p>
+        <p>空闲时打开右上角的会话详情，点击「清除本机会话」并在系统窗口确认。有待核对操作时无法清除。</p>
+      </section> : local && tab === "models" ? <section className="provider-settings" aria-busy={local.updating}>
         {local.error && <p role="alert">{local.error}</p>}
         {!catalog ? <p>{local.updating ? "正在检查本机配置…" : "未能加载模型配置。"}</p> : <>
           {session.id ? <>
@@ -105,7 +119,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
                 </button>
               ))}
             </div>
-            <p>切换提供商会新开会话，原消息和草稿留在原会话。同一提供商换模型会保留消息记录，模型从新上下文开始。</p>
+            <p>切换提供商会新开会话，原消息和草稿留在原会话。同一提供商换模型会保留当前分支的对话。</p>
           </> : <p>打开临时项目后即可选择模型和管理发送授权。</p>}
           <div className="credential-row">
             <div><strong>OpenAI API 密钥</strong>
@@ -148,7 +162,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
         <div><dt>插入换行</dt><dd>Shift + Enter</dd></div>
       </dl>
       <h3>{local ? "本机数据" : "本机预览"}</h3>
-      <p>{local ? "刷新会恢复消息并清空草稿。退出会清空会话和发送授权，密钥仍保存在系统凭据库中。"
+      <p>{local ? "历史保存在本机。退出时清空草稿和发送授权，保留系统密钥。"
         : "仅使用示例项目和模拟回复。会话、草稿和外观设置在刷新或退出后清空。"}</p>
       </>}
     </>

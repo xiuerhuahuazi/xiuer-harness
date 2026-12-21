@@ -715,3 +715,268 @@ fn sdk_tool_calls_reach_rust_for_denial_and_raw_auth_failures_are_redacted() {
         }
     }
 }
+
+fn persistent(host: &DesktopRuntime, project: &Sandbox, name: &str, model: &str) -> String {
+    let wid = host.index.remember(name, &project.0, name).unwrap();
+    host.sessions
+        .open_model(
+            &wid,
+            project.0.clone(),
+            Model::resolve("mock", model).unwrap(),
+        )
+        .unwrap()
+        .session_id
+}
+
+fn turn(host: &DesktopRuntime, session: &str, request: &str, text: &str) -> Snapshot {
+    host.sessions
+        .start(&host.harness, session, request, text)
+        .unwrap();
+    wait_for_session(&host.sessions, session, "completed")
+}
+
+#[test]
+fn a08_reopen_branch_switch_and_explicit_continue_without_replay() {
+    let data = Sandbox::new();
+    let first = Sandbox::new();
+    let second = Sandbox::new();
+    let host = data.open();
+    let a = persistent(&host, &first, "one", "sdk-fixture");
+    let b = persistent(&host, &second, "two", "fixture-v1");
+    turn(&host, &a, "id1", "第一轮");
+    let previous = turn(&host, &a, "id2", "第二轮");
+    turn(&host, &b, "id1", "另一项目");
+    let before = fs::read(host.index.tree(&a).unwrap()).unwrap();
+    drop(host);
+
+    let host = data.open();
+    let book = &host.sessions;
+    assert_eq!(book.list(), [b.clone(), a.clone()]);
+    assert_eq!(book.active(), None);
+    assert_eq!(
+        book.read(&host.harness, &b).unwrap().messages[0].text,
+        "另一项目"
+    );
+    let restored = book.read(&host.harness, &a).unwrap();
+    assert!(!restored.history_error && restored.workspace_available);
+    assert_eq!(restored.title, "第一轮");
+    assert_eq!(restored.workspace_id, "one");
+    assert_eq!(restored.selection.model, "sdk-fixture");
+    assert_eq!(restored.revision, previous.revision);
+    assert_eq!(restored.run, previous.run);
+    assert_eq!(restored.messages.len(), 4);
+    for (old, new) in previous.messages.iter().zip(&restored.messages) {
+        assert_eq!((old.role, &old.text), (new.role, &new.text));
+    }
+    assert_eq!(
+        book.start(&host.harness, &a, "id2", "第二轮").unwrap(),
+        previous.run.unwrap()
+    );
+    assert_eq!(
+        book.start(&host.harness, &a, "id2", "不同文本"),
+        Err(SessionError::BadRequest)
+    );
+    assert_eq!(fs::read(host.index.tree(&a).unwrap()).unwrap(), before);
+    assert_eq!(turn(&host, &a, "id3", "第三轮").messages.len(), 6);
+    book.start(&host.harness, &b, "id2", "/wait").unwrap();
+    let active = wait_for_session(book, &b, "running").run.unwrap();
+    assert_eq!(book.read(&host.harness, &a).unwrap().messages.len(), 6);
+    assert_eq!(book.active().as_ref(), Some(&b));
+    assert!(matches!(book.prepare_clear(&a), Err(SessionError::Busy)));
+    book.cancel(&host.harness, &b, &active.run_id).unwrap();
+    wait_for_session(book, &b, "cancelled");
+    drop(host);
+
+    let host = data.open();
+    let restored = host.sessions.read(&host.harness, &a).unwrap();
+    assert_eq!(restored.messages.len(), 6);
+    assert_eq!(restored.messages[4].text, "第三轮");
+    let stopped = host.sessions.read(&host.harness, &b).unwrap();
+    assert_eq!(stopped.run.unwrap().state, "cancelled");
+    assert_eq!(stopped.messages.len(), 2);
+}
+
+#[test]
+fn a08_unavailable_workspace_and_mismatched_history_never_rebind() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let backup = Sandbox::new();
+    let host = data.open();
+    let old = persistent(&host, &project, "original", "fixture-v1");
+    let other = persistent(&host, &project, "same", "fixture-v1");
+    turn(&host, &old, "req", "read only");
+    turn(&host, &other, "req", "private");
+    let history = host.index.tree(&other).unwrap();
+    let wrong = fs::read(host.index.tree(&old).unwrap()).unwrap();
+    drop(host);
+    fs::write(&history, &wrong).unwrap();
+    fs::rename(&project.0, backup.0.join("moved")).unwrap();
+    fs::create_dir(&project.0).unwrap();
+    let host = data.open();
+    let restored = host.sessions.read(&host.harness, &old).unwrap();
+    assert!(!restored.workspace_available);
+    assert_eq!(restored.messages[0].text, "read only");
+    assert_eq!(
+        host.sessions.start(&host.harness, &old, "new", "send"),
+        Err(SessionError::Workspace)
+    );
+    assert_eq!(
+        host.index.remember("new", &project.0, "new").unwrap(),
+        "new"
+    );
+    let invalid = host.sessions.read(&host.harness, &other).unwrap();
+    assert!(invalid.history_error && invalid.messages.is_empty());
+    assert_eq!(
+        host.sessions.start(&host.harness, &other, "new", "send"),
+        Err(SessionError::History)
+    );
+    assert_eq!(fs::read(&history).unwrap(), wrong);
+    drop(host);
+    fs::remove_file(&history).unwrap();
+    let host = data.open();
+    assert!(
+        host.sessions
+            .read(&host.harness, &other)
+            .unwrap()
+            .history_error
+    );
+    assert!(!history.exists());
+}
+
+#[test]
+fn a09_cancel_stale_confirmation_and_clear_only_the_selected_archive() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let source = project.0.join("example.txt");
+    fs::write(&source, "untouched").unwrap();
+    let host = data.open();
+    let a = persistent(&host, &project, "one", "fixture-v1");
+    let b = persistent(&host, &project, "same", "fixture-v1");
+    turn(&host, &b, "req", "second");
+    turn(&host, &a, "req", "first");
+    let path = host.index.tree(&a).unwrap();
+    let saved = fs::read(&path).unwrap();
+    let other = host.index.tree(&b).unwrap();
+    let before = fs::read(&other).unwrap();
+    let book = &host.sessions;
+    let runtime = &host.harness;
+    assert!(
+        !book
+            .clear(runtime, book.prepare_clear(&a).unwrap(), false)
+            .unwrap()
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    let stale = book.prepare_clear(&a).unwrap();
+    book.configure(runtime, &a, "read", "sdk-fixture").unwrap();
+    assert_eq!(book.clear(runtime, stale, true), Err(SessionError::Resync));
+    assert!(
+        book.clear(runtime, book.prepare_clear(&a).unwrap(), true)
+            .unwrap()
+    );
+    assert!(!path.exists());
+    assert!(host.index.latest(&a).unwrap().is_none());
+    assert!(book.snapshot(&a).is_err());
+    drop(host);
+    let host = data.open();
+    assert_eq!(host.sessions.list(), std::slice::from_ref(&b));
+    assert_eq!(
+        host.sessions.read(&host.harness, &b).unwrap().title,
+        "second"
+    );
+    assert_eq!(fs::read(&other).unwrap(), before);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "untouched");
+}
+
+#[test]
+fn a08_inspecting_an_online_session_does_not_reuse_consent_or_credentials() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let id = {
+        let host = data.open();
+        host.index.remember("a", &project.0, "project").unwrap();
+        let (runtime, _) = provider_runtime(&data, "ok");
+        let id = online(&host.sessions, &project, "a");
+        host.sessions
+            .decide(&runtime, "a", "openai", DISCLOSURE, true)
+            .unwrap();
+        host.sessions
+            .start_with(
+                &runtime,
+                &id,
+                "1",
+                "sample",
+                || Ok("synthetic-first".into()),
+            )
+            .unwrap();
+        wait_for_session(&host.sessions, &id, "completed");
+        id
+    };
+    let host = data.open();
+    let (runtime, count) = provider_runtime(&data, "ok");
+    let book = &host.sessions;
+    assert!(book.grants().is_empty());
+    let restored = book.read(&runtime, &id).unwrap();
+    assert_eq!(restored.messages.len(), 2);
+    assert_eq!(restored.messages[0].text, "sample");
+    assert_eq!(
+        book.start_with(&runtime, &id, "2", "more", || panic!()),
+        Err(SessionError::Consent)
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+        .unwrap();
+    book.start_with(&runtime, &id, "2", "more", || Ok("synthetic-second".into()))
+        .unwrap();
+    assert_eq!(wait_for_session(book, &id, "completed").messages.len(), 4);
+    let tree = fs::read_to_string(host.index.tree(&id).unwrap()).unwrap();
+    assert!(!tree.contains("synthetic-"));
+}
+
+#[test]
+fn a08_exit_during_a_run_preserves_the_last_turn_without_resubmitting() {
+    const KEY: &str = "XIUER_TEST_ABRUPT_EXIT";
+    if let Some(data) = env::var_os(KEY) {
+        let path = Path::new(&data);
+        let host = DesktopRuntime::open(path, path).unwrap();
+        let id = host.sessions.list().pop().unwrap();
+        host.sessions.read(&host.harness, &id).unwrap();
+        host.sessions
+            .start(&host.harness, &id, "unfinished", "/wait")
+            .unwrap();
+        wait_for_session(&host.sessions, &id, "running");
+        // Simulate process loss. No Rust shutdown, cancellation or terminal receipt.
+        std::process::exit(71);
+    }
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let host = data.open();
+    let id = persistent(&host, &project, "workspace", "fixture-v1");
+    turn(&host, &id, "done", "completed turn");
+    let path = host.index.tree(&id).unwrap();
+    let original = fs::read(&path).unwrap();
+    drop(host);
+
+    let result = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a08_exit_during_a_run_preserves_the_last_turn_without_resubmitting",
+        ])
+        .env(KEY, &data.0)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(71));
+    let host = data.open();
+    let view = host.sessions.read(&host.harness, &id).unwrap();
+    let run = view.run.unwrap();
+    assert_eq!(run.state, "interrupted");
+    assert_eq!(view.messages.len(), 2);
+    assert_eq!(view.messages[0].text, "completed turn");
+    assert_eq!(
+        host.sessions
+            .start(&host.harness, &id, "unfinished", "/wait")
+            .unwrap(),
+        run
+    );
+    assert_eq!(host.sessions.active(), None);
+    assert_eq!(fs::read(&path).unwrap(), original);
+}

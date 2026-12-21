@@ -391,3 +391,14 @@ dialog[aria-label="设置"] { width: min(476px, 92vw); }
 .disclosure strong { color: var(--accent); display: flex; align-items: center; gap: 6px; }
 .disclosure p { color: var(--text); margin: 8px 0 12px; }
 .credential-row button:last-child:hover, .disclosure button:hover { border-color: var(--accent); }
+
+.history-settings code {
+  display: block; background: var(--rail); border: 1px solid var(--line); border-radius: 9px;
+  padding: 12px 14px; overflow-wrap: anywhere; user-select: text; font-size: 12px;
+}
+.history-settings p, .clear-section p, .empty-reason { margin-top: 10px; }
+.clear-section { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 18px; }
+.clear-history { border: 1px solid var(--border); color: var(--error); padding: 8px 13px; font-size: 13px; }
+.clear-history:disabled { opacity: .5; }
+.history-warning, .empty-reason, .timeline .history-limit { text-align: center; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.history-warning { color: var(--error); }

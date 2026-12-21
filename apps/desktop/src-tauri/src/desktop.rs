@@ -15,7 +15,7 @@ use tauri::{
     ipc::JavaScriptChannelId,
 };
 use xiuer_harness::provider::{self, Model};
-use xiuer_harness::sessions::{Change, Error, Snapshot};
+use xiuer_harness::sessions::{Change, Error, Snapshot, Workspace};
 
 type Host = Mutex<Option<DesktopRuntime>>;
 
@@ -33,6 +33,17 @@ pub(super) struct Project {
     name: String,
     display_path: String,
     mode: &'static str,
+}
+
+impl From<Workspace> for Project {
+    fn from(row: Workspace) -> Self {
+        Self {
+            workspace_id: row.id,
+            name: row.name,
+            display_path: row.root.to_string_lossy().into_owned(),
+            mode: "read",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -54,6 +65,13 @@ enum Request {
         provider: String,
         disclosure_version: String,
         allow: bool,
+    },
+    #[serde(rename = "session.clear")]
+    Clear { session_id: String },
+    #[serde(rename = "session.list")]
+    Sessions {
+        workspace_id: String,
+        cursor: Option<String>,
     },
     #[serde(rename = "session.configure")]
     Configure {
@@ -108,6 +126,26 @@ fn response(result: Result<Value, Error>) -> Value {
         Err(Error::Credentials) => {
             failure("AUTH_REQUIRED", "请在设置中添加 OpenAI API 密钥。", false)
         }
+        Err(Error::Database) => failure(
+            "IO_ERROR",
+            "无法访问本机会话库，请检查目录权限和磁盘空间。",
+            true,
+        ),
+        Err(Error::Workspace) => failure(
+            "WORKSPACE_UNAVAILABLE",
+            "项目位置或身份已变化，请重新选择临时项目。",
+            false,
+        ),
+        Err(Error::Review) => failure(
+            "REVIEW_REQUIRED",
+            "会话有待核对的操作，请先完成复核。",
+            false,
+        ),
+        Err(Error::History) => failure(
+            "SESSION_UNAVAILABLE",
+            "无法核对会话历史，请检查本机历史目录或新建会话。",
+            false,
+        ),
         Err(Error::Storage) => failure(
             "CONFIG_ERROR",
             "无法使用本机凭据库，请检查系统权限和密钥格式。",
@@ -149,8 +187,13 @@ impl DesktopRuntime {
         let display = path.to_str().ok_or(Error::BadRequest)?;
         // Windows canonical paths carry the extended-length prefix. Show the ordinary local path.
         let display = display.strip_prefix(r"\\?\").unwrap_or(display);
-        if let Some(project) = self.projects.iter().find(|p| p.display_path == display) {
-            return Ok(json!(project));
+        let private = self
+            .index
+            .root()
+            .canonicalize()
+            .map_err(|_| Error::Database)?;
+        if private.starts_with(path) || path.starts_with(&private) {
+            return Err(Error::Workspace);
         }
         let name = if env::temp_dir().canonicalize().as_deref().ok() == Some(path) {
             "临时项目"
@@ -162,12 +205,18 @@ impl DesktopRuntime {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
         let project = Project {
-            workspace_id: format!("{:032x}", u128::from_be_bytes(bytes)),
+            workspace_id: self.index.remember(
+                &format!("{:032x}", u128::from_be_bytes(bytes)),
+                Path::new(display),
+                name,
+            )?,
             name: name.to_owned(),
             display_path: display.to_owned(),
             mode: "read",
         };
         let result = json!(project);
+        self.projects
+            .retain(|p| p.workspace_id != project.workspace_id);
         self.projects.insert(0, project);
         Ok(result)
     }
@@ -177,6 +226,7 @@ impl DesktopRuntime {
         match request {
             Request::List {} => Ok(json!({
                 "projects": self.projects,
+                "historyPath": self.index.root(),
                 "sessionIds": sessions.list(),
                 "activeSessionId": sessions.active(),
                 "available": self.available,
@@ -217,49 +267,26 @@ impl DesktopRuntime {
             )?)),
             Request::Open {
                 workspace_id,
-                session_id,
-                provider,
-                model,
+                session_id: None,
+                provider: Some(provider),
+                model: Some(model),
             } => {
                 let project = self
                     .projects
                     .iter()
                     .find(|p| p.workspace_id == workspace_id)
                     .ok_or(Error::BadRequest)?;
-                let view = match session_id {
-                    Some(id) => {
-                        let view = sessions.snapshot(&id)?;
-                        if view.workspace_id != workspace_id
-                            || provider.is_some()
-                            || model.is_some()
-                        {
-                            return Err(Error::BadRequest);
-                        }
-                        view
-                    }
-                    None => {
-                        let selection = Model::resolve(
-                            &provider.ok_or(Error::BadRequest)?,
-                            &model.ok_or(Error::BadRequest)?,
-                        )?;
-                        sessions.open_model(
-                            &workspace_id,
-                            project.display_path.clone().into(),
-                            selection,
-                        )?
-                    }
-                };
-                Ok(snapshot(view))
+                let selection = Model::resolve(&provider, &model)?;
+                Ok(snapshot(sessions.open_model(
+                    &workspace_id,
+                    project.display_path.clone().into(),
+                    selection,
+                )?))
             }
-            Request::Snapshot { session_id, run_id } => {
-                let view = sessions.snapshot(&session_id)?;
-                if let Some(id) = run_id
-                    && view.run.as_ref().is_none_or(|r| r.run_id != id)
-                {
-                    return Err(Error::BadRequest);
-                }
-                Ok(snapshot(view))
-            }
+            Request::Clear { .. }
+            | Request::Snapshot { .. }
+            | Request::Sessions { .. }
+            | Request::Open { .. } => Err(Error::BadRequest),
             Request::Subscribe {
                 session_id,
                 after_revision,
@@ -342,6 +369,109 @@ fn snapshot(view: Snapshot) -> Value {
     data
 }
 
+async fn clear_session(window: &WebviewWindow, id: &str) -> Result<Value, Error> {
+    let state = window.state::<Host>();
+    let (ticket, title) = {
+        let guard = state.lock().unwrap();
+        let host = guard.as_ref().ok_or(Error::Unavailable)?;
+        let ticket = host.sessions.prepare_clear(id)?;
+        let title = host.sessions.snapshot(id)?.title;
+        (ticket, title)
+    };
+    let clear = "清除会话";
+    let answer = AsyncMessageDialog::new()
+        .set_parent(window)
+        .set_title("清除本机会话？")
+        .set_description(format!(
+            "将永久清除「{title}」的本机消息和运行记录。其他会话、项目文件和系统密钥会保留。"
+        ))
+        .set_buttons(MessageButtons::OkCancelCustom("取消".into(), clear.into()))
+        .show()
+        .await;
+    let confirmed = answer == MessageDialogResult::Custom(clear.into());
+    let guard = state.lock().unwrap();
+    let host = guard.as_ref().ok_or(Error::Unavailable)?;
+    let cleared = host.sessions.clear(&host.harness, ticket, confirmed)?;
+    Ok(json!({"cleared":cleared}))
+}
+
+// Opening a cold tree can involve a worker handshake. Never hold the host lock
+// during a read, so a different session's stop button remains responsive.
+async fn browse(window: &WebviewWindow, request: Request) -> Result<Value, Error> {
+    let (sessions, runtime, index, lock) = {
+        let state = window.state::<Host>();
+        let guard = state.lock().unwrap();
+        let host = guard.as_ref().ok_or(Error::Unavailable)?;
+        (
+            host.sessions.clone(),
+            host.harness.clone(),
+            host.index.clone(),
+            host.lock.clone(),
+        )
+    };
+    async_runtime::spawn_blocking(move || {
+        let _lock = lock;
+        match request {
+            Request::Snapshot { session_id, run_id } => {
+                let view = sessions.read(&runtime, &session_id)?;
+                if let Some(run) = run_id
+                    && view.run.as_ref().is_none_or(|r| r.run_id != run)
+                {
+                    return Err(Error::BadRequest);
+                }
+                Ok(snapshot(view))
+            }
+            Request::Open {
+                workspace_id,
+                session_id: Some(id),
+                provider: None,
+                model: None,
+            } => {
+                if sessions.snapshot(&id)?.workspace_id != workspace_id {
+                    return Err(Error::BadRequest);
+                }
+                Ok(snapshot(sessions.read(&runtime, &id)?))
+            }
+            Request::Sessions {
+                workspace_id,
+                cursor,
+            } => {
+                if !index.workspaces()?.iter().any(|p| p.id == workspace_id) {
+                    return Err(Error::BadRequest);
+                }
+                let rows = index
+                    .sessions()?
+                    .into_iter()
+                    .filter(|s| s.workspace_id == workspace_id)
+                    .collect::<Vec<_>>();
+                let offset = match cursor {
+                    Some(id) => {
+                        rows.iter()
+                            .position(|s| s.id == id)
+                            .ok_or(Error::BadRequest)?
+                            + 1
+                    }
+                    None => 0,
+                };
+                let mut items = vec![];
+                for row in rows.iter().skip(offset).take(50) {
+                    let view = sessions.read(&runtime, &row.id)?;
+                    items.push(
+                        json!({"sessionId":row.id,"title":view.title,"updatedAt":row.updated_at,
+                        "status":view.run.as_ref().map_or("idle",|run|run.state)}),
+                    );
+                }
+                let next = (offset + items.len() < rows.len())
+                    .then(|| rows[offset + items.len() - 1].id.clone());
+                Ok(json!({"sessions":items,"nextCursor":next}))
+            }
+            _ => Err(Error::BadRequest),
+        }
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
 #[tauri::command]
 async fn workbench(window: WebviewWindow, request: Value) -> Value {
     if window.label() != "main"
@@ -357,6 +487,20 @@ async fn workbench(window: WebviewWindow, request: Value) -> Value {
     let Ok(request) = serde_json::from_value::<Request>(request) else {
         return response(Err(Error::BadRequest));
     };
+    if let Request::Clear { session_id } = request {
+        return response(clear_session(&window, &session_id).await);
+    }
+    if matches!(
+        request,
+        Request::Snapshot { .. }
+            | Request::Sessions { .. }
+            | Request::Open {
+                session_id: Some(_),
+                ..
+            }
+    ) {
+        return response(browse(&window, request).await);
+    }
     if let Request::Credentials { provider, action } = request {
         if provider != "openai" {
             return response(Err(Error::BadRequest));
@@ -440,9 +584,7 @@ fn confirm_exit(app: &AppHandle, state: &Host) -> bool {
         let answer = AsyncMessageDialog::new()
             .set_parent(&window)
             .set_title("任务正在运行")
-            .set_description(
-                "退出会停止任务，并清空本机会话、草稿和发送授权。系统保存的密钥会保留。",
-            )
+            .set_description("退出会停止任务，清空草稿和发送授权。已完成的会话和系统密钥会保留。")
             .set_buttons(MessageButtons::OkCancelCustom(
                 "继续等待".into(),
                 stop.into(),
@@ -465,6 +607,9 @@ mod tests {
     fn incoming_requests_cannot_choose_paths_or_override_window_identity() {
         for request in [
             json!({"command":"workspace.pick","path":"arbitrary"}),
+            json!({"command":"session.clear","sessionId":"s","confirmed":true}),
+            json!({"command":"session.clear","sessionId":"s","path":"fake"}),
+            json!({"command":"session.open","workspaceId":"w","piSessionId":"s"}),
             json!({"command":"workspace.temporary","path":"."}),
             json!({"command":"run.start","sessionId":"a","clientRequestId":"b","text":"c","window":"main"}),
             json!({"command":"run.cancel","sessionId":"a","runId":"b","force":true}),

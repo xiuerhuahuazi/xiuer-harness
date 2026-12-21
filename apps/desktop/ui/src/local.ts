@@ -3,11 +3,12 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { draftError, type Message, type Project, type Providers, type RunState, type Selection, type Session, type Workbench } from "./workbench";
 
 type Workspace = { workspaceId: string; name: string; displayPath: string; mode: "read" };
-type Index = { projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
+type Index = { historyPath?: string; projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
   defaultModel: Selection; grants: string[] };
 export type Snapshot = Selection & {
   sessionId: string; workspaceId: string; revision: number; title: string;
   messages: Message[]; run: RunState | null;
+  historyTruncated?: boolean; historyError?: boolean; workspaceAvailable?: boolean; updatedAt?: string;
 };
 
 export type Change = { sessionId: string; runId: string; revision: number } & (
@@ -28,6 +29,7 @@ async function request<T>(command: string, fields: object = {}): Promise<T> {
 }
 
 export const nativeBridge = {
+  clear: (sessionId: string) => request<{ cleared: boolean }>("session.clear", { sessionId }),
   list: () => request<Index>("workspace.list"),
   pick: (temporary: boolean) => request<Workspace | null>(temporary ? "workspace.temporary" : "workspace.pick"),
   open: (workspaceId: string, selection: Selection) => request<Snapshot>("session.open", { workspaceId, ...selection }),
@@ -81,6 +83,7 @@ const smoke = [{ icon: "flask", label: "填入测试消息", prompt: "请只回�
 // The WebView owns drafts and selection. Each Rust session owns one replaceable subscription.
 export class LocalClient {
   private providers?: Providers;
+  private historyPath?: string;
   private grants: string[] = [];
   private defaultModel?: Selection;
   private updating = false;
@@ -92,6 +95,7 @@ export class LocalClient {
   private pending = new Map<string, { text: string; request: string }>();
   private sending = false;
   private loading = true;
+  private restoration = 0;
   private available = false;
   private error?: string;
   private listeners = new Set<() => void>();
@@ -120,6 +124,8 @@ export class LocalClient {
     const sessions: Session[] = Array.from(this.views.values(), view => ({
       id: view.sessionId, projectId: view.workspaceId, title: view.title,
       selection: { provider: view.provider, model: view.model },
+      historyTruncated: view.historyTruncated, historyError: view.historyError,
+      workspaceAvailable: view.workspaceAvailable, updatedAt: view.updatedAt,
       messages: view.messages, run: view.run, draft: this.drafts.get(view.sessionId) ?? "",
     }));
     const session: Session = sessions.find(s => s.id === this.selected) ?? sessions[0]
@@ -134,6 +140,7 @@ export class LocalClient {
       submit: () => { void this.submit(session); },
       stop: () => { void this.stop(session); },
       local: {
+        clear: () => this.clear(session.id), historyPath: this.historyPath,
         providers: this.providers, allowed: this.grants.includes(session.projectId), updating: this.updating,
         refreshProviders: () => { void this.updateProviders(); },
         credential: action => { void this.updateProviders(() => this.api.credential(action)); },
@@ -144,6 +151,33 @@ export class LocalClient {
         sending: this.sending, loading: this.loading, available: this.available, error: this.error,
       },
     };
+  }
+
+  private forget(id: string) {
+    this.tokens.delete(id);
+    this.views.delete(id);
+    this.pending.delete(id);
+    this.drafts.delete(id);
+  }
+
+  async clear(id: string) {
+    if (!id || this.state.playing || this.loading || this.updating || this.sending) return false;
+    this.loading = true;
+    this.error = undefined;
+    this.emit();
+    try {
+      const { cleared } = await this.api.clear(id);
+      if (!cleared) return false;
+      const workspace = this.views.get(id)?.workspaceId;
+      this.forget(id);
+      if (this.selected === id) {
+        const next = [...this.views.values()].find(view => view.workspaceId === workspace) ?? this.views.values().next().value;
+        this.selected = next?.sessionId ?? "";
+        if (typeof history !== "undefined") history.replaceState({ session: this.selected }, "");
+      }
+      return true;
+    } catch (error) { this.report(error); return false; }
+    finally { this.loading = false; this.emit(); }
   }
 
   private async updateProviders(change?: () => Promise<unknown>) {
@@ -192,11 +226,16 @@ export class LocalClient {
   }
 
   async restore() {
+    const restoration = ++this.restoration;
+    let foregroundReady = false;
     this.loading = true;
     this.error = undefined;
     this.emit();
     try {
       const index = await this.api.list();
+      if (restoration !== this.restoration) return;
+      this.historyPath = index.historyPath;
+      for (const id of this.views.keys()) if (!index.sessionIds.includes(id)) this.forget(id);
       this.grants = index.grants;
       this.defaultModel = index.defaultModel;
       this.available = index.available;
@@ -204,12 +243,24 @@ export class LocalClient {
       this.projects = index.projects.map(project);
       const chosen = typeof history === "undefined" ? undefined : history.state?.session;
       this.selected = index.sessionIds.includes(chosen) ? chosen : index.activeSessionId ?? index.sessionIds[0] ?? "";
-      for (const id of index.sessionIds) await this.connect(id);
-    } catch (error) {
-      this.report(error);
-    } finally {
+      const foreground = new Set([this.selected, index.activeSessionId]);
+      for (const id of foreground) if (id) await this.connect(id);
+      if (restoration !== this.restoration) return;
+      // Only the selected and active sessions need to block input on cold startup.
+      foregroundReady = true;
       this.loading = false;
       this.emit();
+      for (const id of index.sessionIds) {
+        if (restoration !== this.restoration) return;
+        if (!foreground.has(id) && !this.views.has(id)) await this.connect(id);
+      }
+    } catch (error) {
+      if (restoration === this.restoration) this.report(error);
+    } finally {
+      if (!foregroundReady && restoration === this.restoration) {
+        this.loading = false;
+        this.emit();
+      }
     }
   }
 
@@ -263,7 +314,11 @@ export class LocalClient {
         workspaceId = picked.workspaceId;
         this.projects = [project(picked), ...this.projects.filter(p => p.id !== workspaceId)];
         const existing = this.state.sessions.find(s => s.projectId === workspaceId);
-        if (existing) return this.select(existing.id);
+        if (existing) {
+          // The original directory may have returned since the history was opened.
+          await this.connect(existing.id);
+          return this.select(existing.id);
+        }
       }
       const current = this.state.session;
       const sameProject = current.projectId === workspaceId ? current.selection : undefined;
@@ -277,6 +332,7 @@ export class LocalClient {
   async submit(session: Session) {
     const { id, draft } = session;
     if (!id || !this.available || this.loading || this.updating || this.sending || this.state.playing || draftError(draft)) return;
+    if (session.historyError || session.workspaceAvailable === false) return;
     if (session.selection?.provider === "openai" && !this.grants.includes(session.projectId)) return;
     this.sending = true;
     this.error = undefined;

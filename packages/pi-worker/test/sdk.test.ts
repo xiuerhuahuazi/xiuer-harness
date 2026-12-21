@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -120,4 +120,98 @@ test("abort ends an in-flight SSE request without publishing success", async t =
   const worker = await openProvider(options);
   t.after(() => worker.dispose());
   assert.deepEqual(await worker.run("test", controller.signal, noText), { outcome: "cancelled" });
+});
+
+const { openTree, appendFixture } = await import("../src/history.js");
+
+function archive(id: string, provider: string) {
+  const sessionId = id.repeat(32);
+  const file = join(root, sessionId + ".jsonl");
+  const env = { XIUER_TREE: file, XIUER_PI_ID: "a".repeat(32), XIUER_WORKSPACE: cwd, XIUER_WORKSPACE_ID: "project" };
+  const frame = { epoch: "e", sessionId, seq: 1, kind: "session.open" as const,
+    body: { intent: "new", mode: "read", provider, model } };
+  const resume = { ...frame, body: { ...frame.body, intent: "resume", piSessionId: env.XIUER_PI_ID } };
+  return { file, env, frame, resume };
+}
+
+test("A08 inspect opens Pi history without a credential or fetch, explicit continuation includes each turn once", async t => {
+  const { file, frame, env, resume } = archive("b", "openai");
+  const bodies: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    bodies.push(String(init.body));
+    return fixtureResponse();
+  });
+  const tree = openTree(frame, env)!;
+  const worker = await openProvider({ ...options, manager: tree.manager });
+  for (const text of ["first-marker", "second-marker"]) {
+    assert.deepEqual(await worker.run(text, signal, () => {}), { outcome: "completed" });
+    tree.commit();
+  }
+  worker.dispose();
+  const saved = readFileSync(file, "utf8");
+  assert.ok(!saved.includes(key));
+  const view = openTree(resume, { ...env, XIUER_INSPECT: "1" })!;
+  assert.deepEqual(view.items.map(m => m.role), ["user", "assistant", "user", "assistant"]);
+  assert.equal(view.historyTruncated, false);
+  const reader = await openProvider({ ...options, key: undefined, inspect: true, manager: view.manager });
+  assert.equal(reader.ready.piSessionId, env.XIUER_PI_ID);
+  assert.throws(() => view.commit(), /SESSION_UNAVAILABLE/);
+  reader.dispose();
+  assert.equal(bodies.length, 2);
+  assert.equal(readFileSync(file, "utf8"), saved);
+
+  const continued = openTree(resume, env)!;
+  const next = await openProvider({ ...options, model: "gpt-4.1-mini", manager: continued.manager });
+  t.after(() => next.dispose());
+  assert.deepEqual(await next.run("third-marker", signal, () => {}), { outcome: "completed" });
+  continued.commit();
+  assert.equal(bodies.length, 3);
+  assert.equal(JSON.parse(bodies[2]!).model, "gpt-4.1-mini");
+  for (const text of ["first-marker", "second-marker", "third-marker"]) {
+    assert.equal(bodies[2]!.split(text).length, 2);
+  }
+  assert.doesNotMatch(bodies[2]!, /UNTRUSTED_CONTENT|xiuer-sdk-|synthetic-test-only|xiuer\.binding/);
+  assert.equal(openTree(resume, env)!.items.length, 6);
+});
+
+test("A08 project the selected leaf only and cap the view without pruning Pi context", () => {
+  const { frame, env, resume } = archive("c", "mock");
+  const tree = openTree(frame, env)!;
+  const manager = tree.manager;
+  appendFixture(manager, "origin", "root reply");
+  const branch = manager.getLeafId()!;
+  appendFixture(manager, "other branch", "ignored");
+  manager.branch(branch);
+  appendFixture(manager, "selected", "new reply");
+  tree.commit();
+  assert.deepEqual(openTree(resume, env)!.items.map(m => m.text), ["origin", "root reply", "selected", "new reply"]);
+  for (let i = 0; i < 50; i++) appendFixture(manager, "question " + i, "reply " + i);
+  tree.commit();
+  const restored = openTree(resume, env)!;
+  assert.equal(restored.historyTruncated, true);
+  assert.equal(restored.items.length, 100);
+  assert.equal(restored.items[0]!.text, "question 0");
+  assert.equal(restored.items.at(-1)!.text, "reply 49");
+  assert.ok(restored.manager.getEntries().length > restored.manager.getBranch().length);
+});
+
+test("A08 reject corrupt, replayed or misbound trees without replacing the archive", () => {
+  const { frame, file, env, resume } = archive("d", "mock");
+  assert.throws(() => openTree(resume, env));
+  const tree = openTree(frame, env)!;
+  appendFixture(tree.manager, "test", "ok");
+  tree.commit();
+  const saved = readFileSync(file, "utf8");
+  assert.throws(() => openTree(frame, env));
+  assert.throws(() => openTree(resume, { ...env, XIUER_WORKSPACE_ID: "wrong" }));
+  assert.throws(() => openTree(resume, { ...env, XIUER_PI_ID: "e".repeat(32) }));
+  assert.throws(() => openTree({ ...resume, body: { ...resume.body, provider: "openai" } }, env));
+  const last = saved.trimEnd().split("\n").at(-1)!;
+  for (const corrupt of [saved.slice(0, -1), saved.slice(0, -last.length - 1), saved + last + "\n",
+    saved + JSON.stringify({ ...JSON.parse(last), id: "loop", parentId: "loop" }) + "\n"]) {
+    writeFileSync(file, corrupt);
+    assert.throws(() => openTree(resume, env));
+    assert.throws(() => tree.commit(), /SESSION_UNAVAILABLE/);
+    assert.equal(readFileSync(file, "utf8"), corrupt);
+  }
 });
