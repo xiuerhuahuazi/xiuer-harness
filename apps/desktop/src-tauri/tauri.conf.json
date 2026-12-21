@@ -9,8 +9,8 @@
       {
         "label": "main",
         "title": "xiuer-harness",
-        "width": 960,
-        "height": 680,
+        "width": 1180,
+        "height": 780,
         "minWidth": 600,
         "minHeight": 500,
         "center": true,
@@ -25,7 +25,9 @@
   "bundle": {
     "active": false,
     "icon": [
-      "gen/icons/icon.ico"
+      "gen/icons/icon.ico",
+      "gen/icons/icon.icns",
+      "gen/icons/icon.png"
     ]
   }
 }
