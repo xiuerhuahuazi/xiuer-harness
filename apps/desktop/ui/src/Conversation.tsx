@@ -1,14 +1,14 @@
 import { useEffect, useRef } from "react";
 import { Icon } from "./Icon";
-import { draftError, isSubmitKey, type Workbench } from "./workbench";
+import { draftError, isSubmitKey, runLabel, type Workbench } from "./workbench";
 
-type ConversationProps = Pick<Workbench, "session" | "suggestions" | "playing" | "edit" | "submit" | "stop"> & {
+type ConversationProps = Pick<Workbench, "session" | "suggestions" | "playing" | "edit" | "submit" | "stop" | "local"> & {
   resume: () => void;
   details: () => void;
 };
 
 export function Conversation({
-  session, suggestions, playing, edit, submit, stop, resume, details,
+  session, suggestions, playing, edit, submit, stop, resume, details, local,
 }: ConversationProps) {
   const { messages, draft } = session;
   const field = useRef<HTMLTextAreaElement>(null);
@@ -17,6 +17,8 @@ export function Conversation({
   const empty = messages.length === 0;
   const error = draftError(draft);
   const active = playing === session.id;
+  const locked = !!(playing || local?.sending || local?.loading);
+  const composing = useRef(false);
 
   useEffect(() => {
     const el = timeline.current;
@@ -24,7 +26,7 @@ export function Conversation({
   }, [messages]);
 
   function send() {
-    if (error || playing) return;
+    if (error || locked || composing.current) return;
     follow.current = true;
     submit();
     field.current?.focus();
@@ -45,7 +47,7 @@ export function Conversation({
           }}>
           <div className="column">
             {messages.map((message, index) => (
-              <article key={index} className={message.role}>
+              <article key={message.messageId ? [message.runId, message.role, message.messageId].join("/") : index} className={message.role}>
                 {message.role === "assistant" && (
                   <div className="speaker">
                     <img src="/mark.svg" alt="" width="23" height="23" />Xiuer
@@ -55,7 +57,16 @@ export function Conversation({
                 {message.text && <p>{message.text}</p>}
               </article>
             ))}
-            {active && <p className="progress" role="status">正在模拟回复…</p>}
+            {active && <p className="progress" role="status">{local ? runLabel(session.run) : "正在模拟回复…"}</p>}
+            {!active && session.run?.reason && <div className="outcome" role="status">
+              {session.run.reason}
+              {["failed", "interrupted"].includes(session.run.state) && !draft && (
+                <button onClick={() => {
+                  edit(messages.findLast(item => item.role === "user")?.text ?? "");
+                  field.current?.focus();
+                }}>放回输入框</button>
+              )}
+            </div>}
           </div>
         </div>
       )}
@@ -67,9 +78,11 @@ export function Conversation({
           <textarea ref={field} aria-label="任务内容"
             placeholder={empty ? "描述你的任务，或试试下面的建议…" : "继续输入任务…"}
             rows={empty ? 3 : 2} value={draft} spellCheck={false}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={() => { composing.current = false; }}
             onChange={event => edit(event.target.value)}
             onKeyDown={event => {
-              if (isSubmitKey(event.nativeEvent)) {
+              if (!composing.current && isSubmitKey(event.nativeEvent)) {
                 event.preventDefault();
                 send();
               }
@@ -80,11 +93,12 @@ export function Conversation({
             </button>
             <span className="mode"><Icon name="shield" size={16} />只读</span>
             {active ? (
-              <button className="send" onClick={stop} title="停止模拟" aria-label="停止模拟">
+              <button className="send" onClick={stop} disabled={session.run?.stopRequested}
+                title="停止模拟" aria-label="停止模拟">
                 <Icon name="stop" size={19} />
               </button>
             ) : (
-              <button className="send" disabled={!!error || !!playing} onClick={send}
+              <button className="send" disabled={!!error || locked} onClick={send}
                 title={playing ? "其他会话正在模拟" : error || "发送"} aria-label="发送">
                 <Icon name="up" size={21} />
               </button>

@@ -22,8 +22,8 @@ export function App({ workbench, platform, desktopWindow }: {
   platform: string;
   desktopWindow?: DesktopWindow;
 }) {
-  const { projects, sessions, session, playing, suggestions, edit, submit, stop } = workbench;
-  const project = projects.find(item => item.id === session.projectId)!;
+  const { projects, sessions, session, playing, suggestions, edit, submit, stop, local } = workbench;
+  const project = projects.find(item => item.id === session.projectId);
 
   const [modal, setModal] = useState<"search" | "settings" | "navigation" | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -66,13 +66,15 @@ export function App({ workbench, platform, desktopWindow }: {
 
   const navigation = (
     <Navigation projects={projects} sessions={sessions} selected={session} playing={playing}
+      local={local && { ...local, pick: () => { close(); local.pick(); } }}
       select={select} modifier={modifier} titlebar={titlebar}
       create={projectId => { workbench.create(projectId); close(); }}
       search={() => setModal("search")} settings={() => setModal("settings")}
       collapse={() => modal === "navigation" ? close() : setCollapsed(true)} />
   );
   const panel = (
-    <Details session={session} project={project.name} close={() => setDetails(false)}
+    <Details session={session} project={project?.name ?? "尚未选择"} path={project?.path}
+      local={!!local} close={() => setDetails(false)}
       dragRegion={mac ? dragRegion : undefined}
       stop={drawer && playing === session.id ? stop : undefined} />
   );
@@ -90,12 +92,11 @@ export function App({ workbench, platform, desktopWindow }: {
           )}
           <div className="breadcrumb">
             <Icon name="folder" size={17} />
-            <span>{project.name}</span>
-            <Icon name="right" size={14} />
-            <strong className="truncate">{session.title}</strong>
+            <span className="truncate" title={project?.path}>{project?.name ?? "Xiuer Harness"}</span>
+            {project && <><Icon name="right" size={14} /><strong className="truncate">{session.title}</strong></>}
           </div>
           <button className="local" title="查看本机状态" onClick={() => setDetails(!details)}>
-            <i />本机预览
+            <i />{local ? "本机模拟" : "本机预览"}
           </button>
           <button className="icon-button" aria-label="会话详情" title="会话详情"
             aria-expanded={details} onClick={() => setDetails(!details)}>
@@ -104,10 +105,27 @@ export function App({ workbench, platform, desktopWindow }: {
           {!modalOpen && controls}
         </header>
         <div className="session-view">
-          <Conversation key={session.id} session={session} playing={playing} suggestions={suggestions}
-            edit={edit} submit={submit} stop={stop} resume={() => playing && select(playing)}
-            details={() => setDetails(true)} />
-          <footer>仅使用示例数据，刷新或退出后清空会话</footer>
+          {local?.error && <div className="notice" role="alert">
+            {local.error}<button onClick={local.reconnect}>重新同步</button>
+          </div>}
+          {local && !project ? (
+            <section className="conversation empty start">
+              <div className="welcome">
+                <img src="/flight.svg" alt="" width="232" height="112" />
+                <h1>{local.loading ? "正在同步会话…" : "从一个临时项目开始"}</h1>
+                <p>选择系统临时目录中的文件夹，或直接体验本机模拟。</p>
+              </div>
+              <div className="start-actions">
+                <button disabled={local.loading || !local.available} onClick={() => local.pick()}><Icon name="folder" />打开文件夹</button>
+                <button disabled={local.loading || !local.available} onClick={() => local.pick(true)}>使用临时项目<Icon name="right" size={15} /></button>
+              </div>
+            </section>
+          ) : (
+            <Conversation key={session.id} session={session} playing={playing} suggestions={suggestions}
+              local={local} edit={edit} submit={submit} stop={stop} resume={() => playing && select(playing)}
+              details={() => setDetails(true)} />
+          )}
+          <footer>{local ? "离线模拟 · 不读取项目文件，退出后清空会话" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
         </div>
         {details && !drawer && panel}
       </main>
@@ -124,7 +142,7 @@ export function App({ workbench, platform, desktopWindow }: {
       )}
       {modal === "settings" && (
         <Modal key="settings" title="设置" close={close} controls={controls}>
-          <Settings appearance={appearance} change={setAppearance} modifier={modifier} />
+          <Settings appearance={appearance} change={setAppearance} modifier={modifier} local={!!local} />
         </Modal>
       )}
     </div>

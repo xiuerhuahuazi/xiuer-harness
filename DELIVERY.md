@@ -1,6 +1,6 @@
 # xiuer-harness · 开发顺序与验收记录
 
-**当前进度**　[T02](https://github.com/xiuerhuahuazi/xiuer-harness/issues/7) 已接通 Rust 与离线模拟进程。复测方法见 [T02 管道验收](#t02-管道验收)。工作台收发消息与刷新恢复属于 T03。
+**当前进度**　[T03](https://github.com/xiuerhuahuazi/xiuer-harness/issues/9) 将工作台接入 [T02](https://github.com/xiuerhuahuazi/xiuer-harness/issues/7) 的离线进程。双端演示从 [T03 工作台验收](#t03-工作台验收) 开始。下列 T01 记录用于复测早期预览。
 
 ## T01 交付时的基线
 
@@ -23,7 +23,7 @@
 
 Rust 和 TypeScript 分别用同一份 v1 Schema 检查 85 条合法帧和 12 条非法帧。PowerShell 另验异常时序。当前适配器导出结构校验模块，按相对位置读取仓库内的 Schema。管道、实际运行授权、模型调用和独立分发各有后续验收。T01 测试证据与合并记录见 [Issue #3](https://github.com/xiuerhuahuazi/xiuer-harness/issues/3)。
 
-### 本机工作台复测
+### T01 工作台预览复测
 
 [Issue #5](https://github.com/xiuerhuahuazi/xiuer-harness/issues/5) 覆盖 R01、R03、R05、R10 的界面部分。两端分别运行程序，记录系统、架构和结果。
 
@@ -72,6 +72,23 @@ cargo test --locked --workspace
 
 当前验收不覆盖真实 Pi 会话、文件工具、断电恢复、安装分发和工作台操作。回退 T02 可恢复 T01 的启动行为，遗留空锁文件无需删除。
 
+## T03 工作台验收
+
+对应 R01、R03、R07、R08、R10。按 [源码运行说明](README.md) 运行 `./scripts/check.ps1` 与 `./scripts/verify-desktop.ps1`。选择 `target/debug` 下的演示版，或运行 `npm run desktop`。演示版依赖本机 Node 和已构建的模拟适配层。Release 只进行构建验证，随包运行时留到 T10。
+
+1. 在系统临时目录内准备一个空文件夹。点「打开文件夹」后取消，核对选中项目、会话与草稿不变。尝试选择临时目录外的位置应显示拒绝原因。再选临时文件夹，右侧详情应显示可复制的路径、只读和模拟模型。也可以直接点「使用临时项目」。
+2. 发送普通文本，观察两段增量与唯一完整回复。发送 `/retry`，第一段后出现重试进度。刷新页面，确认用户消息和最终回答各出现一次，不启动第二次生成。
+3. 发送 `/wait`，保留下一条草稿，切换到另一个会话继续编辑。发送应被阻止。返回原会话点击停止，观察终态，确认可以再次发送。再次等待时尝试退出，分别检查「继续等待」和「停止并退出」。
+4. 在隔离环境中仅结束本次演示的模拟进程。确认显示中断，选择「放回输入框」后手动重发，可得到新回复。退出后再次打开，演示会话清空。
+
+| 用例 | 自动化覆盖 |
+|---|---|
+| A03 | 中文组字与候选键、Shift+Enter、32 KiB 边界、无效草稿、重复编号和改文拒绝、回执丢失与手动重试 |
+| A04 | 实际窗口在重试期间刷新，检查唯一最终消息。注入重复、遗漏和过旧版本后重新取快照并订阅，旧通道不再更新。断管后只保留中断结果 |
+| A05 | 独立会话草稿、返回运行中会话、停止幂等、取消期间全局 BUSY、终态后再提交、任务归属与进程切换 |
+
+单独复测先运行 `npm run build`。使用 `npm test` 检查事件投影与示例预览，`cargo test --locked -p xiuer-desktop --test local_runtime` 检查进程与会话，`cargo test --locked -p xiuer-desktop --test workbench` 启动真实 WebView 进行端到端操作。输入法事件在窗口测试中合成，系统候选面板和原生目录对话框另行人工核对。回退 T03 的独立提交可恢复 T01 前端预览与 T02 进程管理，无历史数据迁移。
+
 ## 任务拆分
 
 编号供创建 issue 或拆分提交使用。一个任务完成必须同时提交对应测试和可复现的验收记录。P0 阻塞用户数据写入，P1 阻塞首版交付。
@@ -101,7 +118,7 @@ cargo test --locked --workspace
 | `packages/pi-worker/` | Node 入口、SDK 配置、工具回调和协议转换。业务策略保留在 Rust |
 | `contracts/` | 复用本包 Schema 与样例。Rust 和 TypeScript 使用同一组兼容性测试 |
 
-当前 `preview.ts` 在内存中播放固定文本。接入真实运行时，在入口换成调用 Rust 命令、读取快照和订阅事件的数据来源。保留草稿和选择状态在界面层，运行状态、任务调度和权限以 Rust 为准。真实请求失败时不得回退到示例回复。
+桌面入口使用 `local.ts` 调用 Rust 命令、读取快照和订阅事件。浏览器独立预览使用 `preview.ts` 在内存中播放固定文本。草稿和选择状态在界面层，运行状态、任务调度和权限以 Rust 为准。真实请求失败时不得回退到示例回复。
 
 ## 验收矩阵
 

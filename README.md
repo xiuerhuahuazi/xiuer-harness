@@ -4,9 +4,9 @@
 
 **一个由用户控制本机操作的 Agent Harness。** 你选择项目，查看智能体想读取或修改的内容，再决定是否批准这一次写入。遇到中断，Harness 先核对磁盘上的实际结果，再允许下一次修改。
 
-**当前为 T01 本机预览。** Windows 和 macOS 共用一个桌面工作台。选择「梳理项目结构」并按 Enter，可以查看或停止模拟回复。用 Ctrl+K（Mac 用 ⌘K）搜索示例会话和草稿。设置中可切换浅色、深色或跟随系统。
+**当前为 T03 本机演示版。** Windows 和 macOS 共用一个桌面工作台。选择「使用临时项目」即可试用，也可以通过「打开文件夹」选择系统临时目录下的演示文件夹。目录仅作项目标识，工作台不读取项目文件，不连接在线模型，不跨设备同步。
 
-示例项目和回复来自应用内置数据。预览不打开本机项目、不调用模型、不跨设备同步。草稿、会话和外观选择仅保留在当前窗口内存，刷新或退出即清空。
+按 Enter 发送，Shift+Enter 换行。试试 `/retry` 观察第一段文字后的重试，或发送 `/wait` 后点击停止。用 Ctrl+K（Mac 用 ⌘K）搜索会话和草稿。切换会话保留草稿，刷新从本机 Rust 进程恢复已发送的消息和任务状态。未发送草稿与外观设置在刷新时清空。退出后清空所有演示会话。
 
 ## 从源码运行
 
@@ -14,8 +14,8 @@
 
 | 系统 | [原生构建环境](https://v2.tauri.app/start/prerequisites/) | 构建后打开 |
 | --- | --- | --- |
-| Windows 11 x64 | Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、WebView2、Rust MSVC 主机 | `target/release/xiuer-desktop.exe` |
-| macOS | Xcode 命令行工具、与本机架构匹配的 Rust Apple Darwin 主机 | `target/release/bundle/macos/xiuer-harness.app` |
+| Windows 11 x64 | Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、WebView2、Rust MSVC 主机 | `target/debug/xiuer-desktop.exe` |
+| macOS | Xcode 命令行工具、与本机架构匹配的 Rust Apple Darwin 主机 | `target/debug/bundle/macos/xiuer-harness.app` |
 
 在完整的 Git 工作区根目录启动 `pwsh`，运行以下命令。首次安装需要联网获取依赖。脚本按锁文件重装本项目的 node_modules，执行类型检查、测试和原生构建。无需模型密钥。
 
@@ -24,14 +24,14 @@
 ./scripts/verify-desktop.ps1
 ```
 
-Mac 应用仅做本机临时签名，未公证。两端产物均供开发验证。代码修改后可以用 `npm run desktop`（Windows 可用 `npm.cmd run desktop`）重建资源并启动调试版。详细命令和验收范围见 [交付说明](DELIVERY.md)。
+本机演示版使用开发时定位的 Node 和源码树内的模拟适配层，请保留这两处环境。代码修改后可以用 `npm run desktop`（Windows 可用 `npm.cmd run desktop`）重建资源并启动。脚本同时校验 Release 构建，缺少应用内运行时资源的 Release 产物会明确提示不可用。T10 再验收随包运行时。Mac 应用仅做本机临时签名，未公证。详细命令见 [交付说明](DELIVERY.md)。
 
 ## 设计边界
 
 | 组件 | 负责什么 |
 | --- | --- |
 | Rust Harness | 管理任务、工作区、权限、文件操作、审计和恢复。只有这一层可以执行已批准的本机写入 |
-| 桌面工作台 | 两端共用 React 视图与交互，Tauri 2 提供原生窗口。当前接入内存示例，后续由 Rust 提供运行快照和事件 |
+| 桌面工作台 | 两端共用 React 视图与交互，Tauri 2 提供原生窗口。桌面通过 Rust 快照和事件显示运行状态，独立浏览器预览使用内置示例 |
 | Pi 适配器 | 首个引擎接入。通过独立 Node.js 进程调用 Pi SDK，把事件和工具请求交给 Harness |
 
 例如要修改一行 README，Harness 会核对读取时的文件版本并展示差异。用户批准后，如果外部编辑器已经改过文件，本次写入终止，新的差异需要重新批准。

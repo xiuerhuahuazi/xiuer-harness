@@ -2,11 +2,10 @@
 
 use std::{io, sync::Mutex};
 use tauri::Manager;
-use xiuer_desktop::DesktopRuntime;
+use xiuer_desktop::{DesktopRuntime, builder, handle_event};
 
 fn main() {
-    let app = tauri::Builder::default()
-        .manage(xiuer_harness::AccessMode::default())
+    let app = builder()
         .build(tauri::generate_context!())
         .expect("failed to start xiuer-harness");
     // Acquire the data-directory lock before the event loop creates the first window.
@@ -26,10 +25,5 @@ fn main() {
         }
     };
     app.manage(Mutex::new(Some(runtime)));
-    app.run(|app, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
-            let state = app.state::<Mutex<Option<DesktopRuntime>>>();
-            state.lock().unwrap_or_else(|e| e.into_inner()).take();
-        }
-    });
+    app.run(handle_event);
 }

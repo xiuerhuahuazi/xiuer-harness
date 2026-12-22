@@ -4,7 +4,7 @@ import { filterSessions, isSubmitKey, sessionLabel, type Workbench } from "./wor
 
 type SessionsProps = Pick<Workbench, "projects" | "sessions" | "select">;
 
-type NavigationProps = SessionsProps & Pick<Workbench, "create" | "playing"> & {
+type NavigationProps = SessionsProps & Pick<Workbench, "create" | "playing" | "local"> & {
   selected: Workbench["session"];
   search: () => void;
   settings: () => void;
@@ -14,7 +14,7 @@ type NavigationProps = SessionsProps & Pick<Workbench, "create" | "playing"> & {
 };
 
 export function Navigation({
-  projects, sessions, selected, playing, select, create, search, settings, collapse, modifier, titlebar,
+  projects, sessions, selected, playing, select, create, search, settings, collapse, modifier, titlebar, local,
 }: NavigationProps) {
   return (
     <nav className="navigation" aria-label="项目与会话">
@@ -30,19 +30,22 @@ export function Navigation({
           <Icon name="leftPanel" />
         </button>
       </div>
-      <button className="nav-action new" onClick={() => create(selected.projectId)}>
+      {selected.id && <button className="nav-action new" onClick={() => create(selected.projectId)}>
         <Icon name="edit" />新建会话
-      </button>
+      </button>}
+      {local && <button className={selected.id ? "nav-action" : "nav-action new"}
+        disabled={local.loading || !local.available} onClick={() => local.pick()}><Icon name="folder" />打开文件夹</button>}
       <button className="nav-action" onClick={search}>
         <Icon name="search" />搜索会话<kbd>{modifier} K</kbd>
       </button>
       <div className="projects">
-        <h2>示例项目</h2>
+        <h2>{local ? "最近项目" : "示例项目"}</h2>
+        {!projects.length && <p className="no-projects">本次还没有打开项目</p>}
         {projects.map(project => (
           <section key={project.id} aria-label={project.name}>
             <div className="project">
               <Icon name="folder" />
-              <strong>{project.name}</strong>
+              <strong className="truncate" title={project.path}>{project.name}</strong>
               <button className="icon-button" aria-label={`在 ${project.name} 新建会话`}
                 title="在此项目新建会话" onClick={() => create(project.id)}>
                 <Icon name="add" size={17} />

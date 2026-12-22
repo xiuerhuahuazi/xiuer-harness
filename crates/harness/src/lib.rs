@@ -2,6 +2,7 @@
 
 mod protocol;
 mod runtime;
+pub mod sessions;
 mod transport;
 mod wire;
 
