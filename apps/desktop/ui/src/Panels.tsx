@@ -1,3 +1,4 @@
+import { NetworkSettings } from "./NetworkSettings";
 import { ToolCards } from "./ToolCards";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
@@ -94,7 +95,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
   change: (next: Appearance) => void;
   modifier: string;
 }) {
-  const [tab, setTab] = useState<"models" | "general" | "history">("models");
+  const [tab, setTab] = useState<"models" | "general" | "history" | "network">("models");
   const { local, session, playing } = workbench;
   const catalog = local?.providers;
   const ollama = session.selection?.provider === "ollama";
@@ -105,9 +106,12 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
       {local && <div className="settings-tabs">
         <button onClick={() => setTab("models")} aria-pressed={tab === "models"}>模型与授权</button>
         <button onClick={() => setTab("history")} aria-pressed={tab === "history"}>本机历史</button>
+        <button data-tab="network" onClick={() => setTab("network")} aria-pressed={tab === "network"}>网络诊断</button>
         <button onClick={() => setTab("general")} aria-pressed={tab === "general"}>外观与快捷键</button>
       </div>}
-      {local && tab === "history" ? <section className="history-settings">
+      {local && tab === "network" ?
+        <NetworkSettings key={session.id} local={local} session={session} locked={locked} />
+      : local && tab === "history" ? <section className="history-settings">
         <h3>存储位置</h3>
         <code>{local.historyPath ?? "本机历史目录不可用"}</code>
         <p>SQLite 索引和 Pi 会话树只保存在本机。历史可能包含提示词、回复、目录清单和已读文件的正文，保留到你主动清除。</p>

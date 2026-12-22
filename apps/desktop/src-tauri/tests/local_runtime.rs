@@ -1077,7 +1077,7 @@ fn unavailable_provider_does_not_block_or_rebind_other_local_histories() {
 }
 
 #[test]
-fn workspace_reads_require_grant_and_only_safe_results_reach_sdk_or_cards() {
+fn a23_workspace_reads_require_grant_and_only_safe_results_reach_sdk_or_cards() {
     let data = Sandbox::new();
     let project = Sandbox::new();
     let (root, identity) = xiuer_harness::selection(&project.0, &data.0).unwrap();
@@ -1109,7 +1109,8 @@ fn workspace_reads_require_grant_and_only_safe_results_reach_sdk_or_cards() {
         .open_model(&id, root.clone(), model)
         .unwrap()
         .session_id;
-    book.start(&runtime, &session, "after", "check").unwrap();
+    book.start(&runtime, &session, "after", "SYNTHETIC_READ_PROMPT")
+        .unwrap();
     let view = wait_for_session(book, &session, "completed");
     assert_eq!(view.tools.len(), 6);
     for code in ["OK", "DENIED", "INVALID_PATH", "TOO_LARGE", "NOT_TEXT"] {
@@ -1134,8 +1135,28 @@ fn workspace_reads_require_grant_and_only_safe_results_reach_sdk_or_cards() {
     let tree = fs::read_to_string(host.index.tree(&session).unwrap()).unwrap();
     assert!(tree.contains("allowed-sentinel"));
     assert!(!tree.contains("forbidden-sentinel") && !tree.contains("readToken"));
+    assert!(tree.contains("SYNTHETIC_READ_PROMPT") && tree.contains("local response"));
+    let diagnostic = serde_json::to_string(&book.diagnostics(Some(&session)).unwrap()).unwrap();
+    let audit = host.index.root().join("index.sqlite3");
     drop(runtime);
     drop(host);
+    let database = fs::read(audit).unwrap();
+    for private in [
+        "SYNTHETIC_READ_PROMPT",
+        "allowed-sentinel",
+        "forbidden-sentinel",
+        "local response",
+        "readToken",
+        "../outside",
+        ".env",
+    ] {
+        assert!(!diagnostic.contains(private));
+        assert!(
+            !database
+                .windows(private.len())
+                .any(|v| v == private.as_bytes())
+        );
+    }
     fs::rename(root.join("visible.txt"), root.join("old")).unwrap();
     let moved = project.0.with_extension("moved");
     fs::rename(&project.0, &moved).unwrap();
@@ -1387,4 +1408,234 @@ fn a20_native_review_preserves_the_file_and_resets_all_sessions_to_read() {
     assert!(book.prepare_clear(&id).is_ok());
     assert_eq!(fs::read(file).unwrap(), original);
     assert!(host.index.reviews().unwrap().is_empty());
+}
+
+#[test]
+fn a22_route_changes_retire_only_idle_workers_and_never_fall_back() {
+    use xiuer_harness::network::{Problem, Route};
+    let dir = Sandbox::new();
+    let (runtime, launches) = provider_runtime(&dir, "switch");
+    let source = Arc::new(AtomicUsize::new(0));
+    let flag = source.clone();
+    let book = Sessions::default().with_system_proxy(move || match flag.load(Ordering::SeqCst) {
+        0 => Ok(Route::direct()),
+        1 => Route::manual("http=other.invalid:80;https=system.invalid:8181", "<local>"),
+        2 => Route::manual("system.invalid:8282", ""),
+        _ => Err(Problem::Automatic),
+    });
+    let id = online(&book, &dir, "a");
+    book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+        .unwrap();
+    let run = |step: &str, expected: &str, count| {
+        book.start_with(&runtime, &id, step, "SYNTHETIC_PROMPT", || {
+            Ok("synthetic-first".into())
+        })
+        .unwrap();
+        wait_for_session(&book, &id, "completed");
+        let status = serde_json::to_value(book.diagnostics(Some(&id)).unwrap()).unwrap();
+        assert_eq!(status["last"]["source"], expected);
+        assert_eq!(status["last"]["auth"], "accepted");
+        assert_eq!(status["last"]["stream"], "completed");
+        assert_eq!(launches.load(Ordering::Relaxed), count);
+        for token in [
+            ".invalid",
+            "synthetic-first",
+            "SYNTHETIC_PROMPT",
+            "离线模拟回复",
+        ] {
+            assert!(!status.to_string().contains(token));
+        }
+    };
+    run("1", "direct", 1);
+    source.store(1, Ordering::SeqCst);
+    run("2", "system", 2);
+    run("3", "system", 2);
+    book.set_proxy(Some("manual.invalid:8484")).unwrap();
+    source.store(2, Ordering::SeqCst);
+    let before = serde_json::to_value(book.diagnostics(Some(&id)).unwrap()).unwrap();
+    assert_eq!(before["last"]["source"], "system");
+    assert_eq!(before["onlineSource"], "application");
+    run("4", "application", 3);
+    book.set_proxy(Some("manual.invalid:8585")).unwrap();
+    run("5", "application", 4);
+    book.set_proxy(None).unwrap();
+    run("6", "system", 5);
+    source.store(3, Ordering::SeqCst);
+    assert_eq!(
+        book.start_with(&runtime, &id, "7", "test", || panic!(
+            "blocked before credential"
+        )),
+        Err(SessionError::Proxy(Problem::Automatic))
+    );
+    assert_eq!(launches.load(Ordering::Relaxed), 5);
+    source.store(0, Ordering::SeqCst);
+    run("7", "direct", 6);
+}
+
+#[test]
+fn a22_busy_rejects_route_changes_and_qwen_never_gets_the_proxy() {
+    use xiuer_harness::provider::QWEN;
+    let dir = Sandbox::new();
+    let book = Sessions::default();
+    book.set_proxy(Some("manual.invalid:8484")).unwrap();
+    let id = book
+        .open_model("a", dir.0.clone(), QWEN)
+        .unwrap()
+        .session_id;
+    let (runtime, _) = provider_runtime(&dir, "hold");
+    let run = book.start(&runtime, &id, "first", "fixture").unwrap();
+    wait_for_session(&book, &id, "running");
+    assert_eq!(book.set_proxy(None), Err(SessionError::Busy));
+    book.cancel(&runtime, &id, &run.run_id).unwrap();
+    wait_for_session(&book, &id, "cancelled");
+    let report = serde_json::to_value(book.diagnostics(Some(&id)).unwrap()).unwrap();
+    assert_eq!(report["onlineSource"], "application");
+    assert_eq!(report["last"]["source"], "loopback");
+    assert_eq!(report["last"]["auth"], "notRequired");
+    assert_eq!(report["last"]["stream"], "cancelled");
+}
+
+#[test]
+fn a23_proxy_failures_do_not_disclose_keys_content_or_endpoints_in_diagnostics_or_audit() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let host = data.open();
+    let book = &host.sessions;
+    let (runtime, launches) = provider_runtime(&data, "proxy-auth");
+    host.index.remember("a", &project.0, "project").unwrap();
+    let id = online(book, &project, "a");
+    book.set_proxy(Some("manual.invalid:8484")).unwrap();
+    book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+        .unwrap();
+    book.start_with(&runtime, &id, "first", "SYNTHETIC_PROMPT", || {
+        Ok("synthetic-first".into())
+    })
+    .unwrap();
+    let state = wait_for_session(book, &id, "failed");
+    assert_eq!(launches.load(Ordering::Relaxed), 1);
+    let report = serde_json::to_value(book.diagnostics(Some(&id)).unwrap()).unwrap();
+    assert_eq!(report["last"]["stream"], "proxyAuth");
+    assert_eq!(report["last"]["auth"], "unverified");
+    assert_eq!(report["last"]["sdkReady"], true);
+    let audit = host.index.tools(&id).unwrap();
+    let view = serde_json::json!([report, state.run, audit]).to_string();
+    let root = host.index.root().to_owned();
+    drop(runtime);
+    drop(host);
+    let mut found = false;
+    for entry in fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_file() {
+            continue;
+        }
+        let bytes = fs::read(path).unwrap();
+        let disk = String::from_utf8_lossy(&bytes);
+        found |= disk.contains("PROXY_AUTH_REQUIRED");
+        for token in [
+            "synthetic-first",
+            "SYNTHETIC_STDERR",
+            "SYNTHETIC_BODY",
+            "SYNTHETIC_PROMPT",
+            "manual.invalid",
+        ] {
+            assert!(!view.contains(token) && !disk.contains(token));
+        }
+    }
+    assert!(
+        found,
+        "audit should contain only the controlled failure code"
+    );
+    let reopened = data.open();
+    let report = serde_json::to_value(reopened.sessions.diagnostics(Some(&id)).unwrap()).unwrap();
+    assert_eq!(report["onlineSource"], "direct");
+    assert!(report["last"].is_null());
+}
+
+#[test]
+fn a23_diagnostics_require_consent_and_cannot_reuse_history_tools_or_credentials() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    fs::write(project.0.join("private.txt"), "secret-marker").unwrap();
+    let host = data.open();
+    host.index.remember("a", &project.0, "project").unwrap();
+    let book = &host.sessions;
+    let id = online(book, &project, "a");
+    let model = book.snapshot(&id).unwrap().selection;
+    let (runtime, count) = provider_runtime(&data, "diagnostic");
+    assert_eq!(
+        book.check_network(&runtime, &id, model, || panic!("without consent")),
+        Err(SessionError::Consent)
+    );
+    assert_eq!(
+        book.check_network(&runtime, &id, xiuer_harness::provider::QWEN, || panic!()),
+        Err(SessionError::Model)
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+        .unwrap();
+    assert_eq!(
+        book.check_network(&runtime, &id, model, || Err(SessionError::Credentials)),
+        Err(SessionError::Credentials)
+    );
+    let (chat, _) = provider_runtime(&data, "ok");
+    book.start_with(&chat, &id, "message", "SYNTHETIC_PRIVATE_CHAT", || {
+        Ok("synthetic-first".into())
+    })
+    .unwrap();
+    let before = wait_for_session(book, &id, "completed");
+    drop(chat);
+    let file = host.index.tree(&id).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    book.check_network(&runtime, &id, model, || Ok("synthetic-first".into()))
+        .unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    let status = serde_json::to_value(book.diagnostics(Some(&id)).unwrap()).unwrap();
+    assert_eq!(status["last"]["diagnostic"], true);
+    assert_eq!(status["last"]["stream"], "completed");
+    assert_eq!(status["last"]["auth"], "accepted");
+    assert!(!status.to_string().contains("SYNTHETIC_PRIVATE_CHAT"));
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    let after = book.snapshot(&id).unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.run, before.run);
+    assert!(after.tools.is_empty());
+}
+
+#[test]
+fn a22_revoke_and_stop_both_terminate_an_isolated_network_check() {
+    for revoke in [true, false] {
+        let data = Sandbox::new();
+        let (runtime, _) = provider_runtime(&data, "hold");
+        let book = Sessions::default();
+        let id = online(&book, &data, "a");
+        let model = book.snapshot(&id).unwrap().selection;
+        book.decide(&runtime, "a", "openai", DISCLOSURE, true)
+            .unwrap();
+        let report = || serde_json::to_value(book.diagnostics(Some(&id)).unwrap()).unwrap();
+        std::thread::scope(|scope| {
+            let job = scope.spawn(|| {
+                book.check_network(&runtime, &id, model, || Ok("synthetic-first".into()))
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while report()["checking"] != true {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(book.set_proxy(None), Err(SessionError::Busy));
+            assert_eq!(
+                book.start(&runtime, &id, "another", "another"),
+                Err(SessionError::Busy)
+            );
+            if revoke {
+                book.decide(&runtime, "a", "openai", DISCLOSURE, false)
+                    .unwrap();
+            } else {
+                book.cancel_check(&runtime, Some(&id)).unwrap();
+            }
+            job.join().unwrap().unwrap();
+        });
+        assert_eq!(report()["last"]["stream"], "cancelled");
+        assert_eq!(report()["checking"], false);
+        assert!(book.snapshot(&id).unwrap().messages.is_empty());
+    }
 }

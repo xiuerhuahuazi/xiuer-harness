@@ -1,5 +1,6 @@
 //! Desktop ownership of the application lock and trusted adapter installation.
 mod desktop;
+mod network;
 mod vault;
 pub use desktop::{builder, handle_event};
 use std::{
@@ -38,6 +39,7 @@ impl DesktopRuntime {
     pub fn open_system(data: &Path, resources: &Path) -> io::Result<Self> {
         let mut host = Self::open(data, resources)?;
         host.vault = vault::Vault::System;
+        host.sessions = host.sessions.with_system_proxy(network::system);
         Ok(host)
     }
 

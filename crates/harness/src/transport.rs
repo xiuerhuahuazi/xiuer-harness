@@ -40,6 +40,12 @@ impl Pipe {
                 .env("PI_CODING_AGENT_DIR", home.join("agent"))
                 .env("PI_OFFLINE", "1")
                 .env("XIUER_WORKSPACE", &config.cwd);
+            if config.diagnostic {
+                if config.archive.is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                command.env("XIUER_DIAGNOSTIC", "1");
+            }
             if let Some(archive) = &config.archive {
                 command
                     .env("XIUER_TREE", &archive.path)
@@ -50,6 +56,13 @@ impl Pipe {
                 }
             }
             if config.model.online() && !config.archive.as_ref().is_some_and(|a| a.inspect) {
+                let route = config
+                    .route
+                    .as_ref()
+                    .ok_or(io::ErrorKind::PermissionDenied)?;
+                if let Some(endpoint) = &route.endpoint {
+                    command.env("XIUER_HTTPS_PROXY", endpoint);
+                }
                 command.env(
                     "XIUER_PROVIDER_KEY",
                     config.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?,

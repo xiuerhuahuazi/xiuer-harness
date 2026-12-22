@@ -23,6 +23,27 @@ export type ToolCall = {
   truncated: boolean | null;
 };
 export type Selection = { provider: "mock" | "openai" | "ollama"; model: string };
+export type OnlineRoute = "application" | "system" | "direct" | "bypass";
+export type NetworkReport = {
+  desktopVersion: string;
+  adapterAvailable: boolean;
+  network: {
+    sdkVersion: string;
+    checking: boolean;
+    model: Selection | null;
+    onlineSource: OnlineRoute;
+    problem: "unsupported" | "auth" | "automatic" | "unavailable" | null;
+    last: {
+      source: OnlineRoute | "loopback" | "offline";
+      sdkReady: boolean;
+      diagnostic: boolean;
+      auth: "notRequired" | "unverified" | "accepted" | "rejected";
+      stream: "starting" | "waiting" | "receiving" | "completed" | "simulated" | "handled" | "cancelled"
+        | "timeout" | "interrupted" | "proxyAuth" | "proxy" | "network" | "auth" | "model"
+        | "provider" | "history" | "configuration";
+    } | null;
+  };
+};
 export type Providers = {
   models: Selection[]; defaultModel: Selection; configured: boolean | null;
   grants: string[]; disclosureVersion: string;
@@ -81,6 +102,10 @@ export interface Workbench {
   playing?: string;
   local?: {
     providers?: Providers;
+    diagnostics(sessionId: string, selection?: Selection): Promise<NetworkReport>;
+    checkConnection(selection: Selection): Promise<NetworkReport | string | null>;
+    stopCheck(): Promise<void>;
+    configureProxy(address: string | null): Promise<string | null>;
     historyPath?: string;
     clear(): Promise<boolean>;
     allowed: boolean;

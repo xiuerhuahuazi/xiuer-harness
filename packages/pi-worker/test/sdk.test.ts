@@ -98,7 +98,7 @@ test("A06 provider failures stay on the requested model, never expose raw errors
     return Response.json({ error: { message: key } }, { status });
   });
   const expected = new Map([[401, "AUTH_REQUIRED"], [403, "AUTH_REQUIRED"], [404, "MODEL_UNAVAILABLE"],
-    [407, "PROXY_ERROR"], [429, "PROVIDER_ERROR"], [500, "PROVIDER_ERROR"], [0, "NETWORK"]]);
+    [407, "PROXY_AUTH_REQUIRED"], [429, "PROVIDER_ERROR"], [500, "PROVIDER_ERROR"], [0, "NETWORK"]]);
   for (const [code, failure] of expected) {
     status = code;
     const worker = await openProvider({ ...options, model: "gpt-4.1-mini" });

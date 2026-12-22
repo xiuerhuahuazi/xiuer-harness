@@ -1,4 +1,5 @@
 //! Live projections and durable session ownership. Restoring a view never starts a run.
+use crate::network::{Attempt, Diagnostics, Network, Problem, Route};
 use crate::provider::Archive;
 use crate::{
     AccessMode, Approval, Event, Fault, FileResult, Outcome, Runtime,
@@ -22,6 +23,7 @@ pub enum Error {
     BadRequest,
     Busy,
     Consent,
+    Proxy(Problem),
     Credentials,
     History,
     Review,
@@ -169,6 +171,7 @@ pub struct ClearTicket {
 }
 
 struct Session {
+    attempt: Option<Attempt>,
     durable: Option<Durable>,
     snapshot: Snapshot,
     cwd: PathBuf,
@@ -292,6 +295,9 @@ impl Session {
                 ))
         {
             return;
+        }
+        if let Some(attempt) = self.attempt.as_mut() {
+            attempt.observe(self.snapshot.selection, &event);
         }
         let mut code = None;
         match event {
@@ -435,14 +441,27 @@ impl Session {
 
 #[derive(Default)]
 struct Store {
+    network: Network,
     index: Option<Index>,
     sessions: Vec<Session>,
     // One online provider and one disclosure version in this process.
     openai_consent: HashSet<String>,
     changing_credentials: bool,
+    probe: Option<Probe>,
+}
+
+struct Probe {
+    session: String,
+    worker: String,
 }
 
 impl Store {
+    fn busy(&self) -> bool {
+        self.probe.is_some()
+            || self.changing_credentials
+            || self.sessions.iter().any(Session::active)
+    }
+
     fn session(&mut self, id: &str) -> Result<&mut Session, Error> {
         self.sessions
             .iter_mut()
@@ -469,6 +488,119 @@ impl Drop for CredentialChange {
 }
 
 impl Sessions {
+    /// Attach the native reader before exposing the new sessions to the desktop.
+    pub fn with_system_proxy(
+        self,
+        reader: impl Fn() -> Result<Route, Problem> + Send + Sync + 'static,
+    ) -> Self {
+        self.0.lock().unwrap().network = Network::new(reader);
+        self
+    }
+
+    pub fn diagnostics(&self, session: Option<&str>) -> Result<Diagnostics, Error> {
+        let mut store = self.0.lock().unwrap();
+        let (model, last) = if let Some(id) = session {
+            let s = store.session(id)?;
+            (Some(s.snapshot.selection), s.attempt)
+        } else {
+            (None, None)
+        };
+        Ok(store.network.report(
+            model,
+            last,
+            store
+                .probe
+                .as_ref()
+                .is_some_and(|p| Some(p.session.as_str()) == session),
+        ))
+    }
+
+    pub fn check_network(
+        &self,
+        runtime: &Runtime,
+        session: &str,
+        model: Model,
+        credential: impl FnOnce() -> Result<String, Error>,
+    ) -> Result<(), Error> {
+        use std::time::{Duration, Instant};
+        let (run, worker, mut attempt) = {
+            let mut store = self.0.lock().unwrap();
+            if store.busy() {
+                return Err(Error::Busy);
+            }
+            let s = store.session(session)?;
+            if s.snapshot.selection != model || model.provider == "mock" {
+                return Err(Error::Model);
+            }
+            let workspace = s.snapshot.workspace_id.clone();
+            if model.online() && !store.openai_consent.contains(&workspace) {
+                return Err(Error::Consent);
+            }
+            let route = store.network.resolve(model).map_err(Error::Proxy)?;
+            let key = if model.online() {
+                let value = credential()?;
+                if value.is_empty() {
+                    return Err(Error::Credentials);
+                }
+                Some(value)
+            } else {
+                None
+            };
+            let worker = id().map_err(|_| Error::Unavailable)?;
+            let mut attempt = Attempt::started(&route);
+            attempt.diagnostic = true;
+            let run = runtime
+                .probe(worker.clone(), model, route, key)
+                .map_err(|_| Error::Unavailable)?;
+            store.probe = Some(Probe {
+                session: session.into(),
+                worker: worker.clone(),
+            });
+            store.session(session)?.attempt = Some(attempt);
+            (run, worker, attempt)
+        };
+        // Drain text without projecting it. A hung provider cannot retain a probe worker.
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let event = run.events.recv_deadline(deadline).unwrap_or_else(|error| {
+                Event::Finished(Outcome::Interrupted(if error.is_timeout() {
+                    Fault::Timeout
+                } else {
+                    Fault::WorkerLost
+                }))
+            });
+            attempt.observe(model, &event);
+            if matches!(event, Event::Finished(_)) {
+                break;
+            }
+        }
+        let retired = runtime.invalidate(vec![worker]);
+        let mut store = self.0.lock().unwrap();
+        store.probe = None;
+        store.session(session)?.attempt = Some(attempt);
+        retired.map_err(|_| Error::Unavailable)
+    }
+
+    pub fn cancel_check(&self, runtime: &Runtime, session: Option<&str>) -> Result<(), Error> {
+        let store = self.0.lock().unwrap();
+        if let Some(probe) = &store.probe
+            && session.is_none_or(|id| id == probe.session)
+        {
+            runtime
+                .invalidate(vec![probe.worker.clone()])
+                .map_err(|_| Error::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_proxy(&self, address: Option<&str>) -> Result<(), Error> {
+        let mut store = self.0.lock().unwrap();
+        if store.busy() {
+            return Err(Error::Busy);
+        }
+        store.network.update(address).map_err(Error::Proxy)
+    }
+
     pub fn restore(index: Index) -> Result<Self, Error> {
         let workspaces = index.workspaces()?;
         let mut sessions = vec![];
@@ -520,6 +652,7 @@ impl Sessions {
                 requests: HashMap::new(),
                 history: VecDeque::new(),
                 listener: None,
+                attempt: None,
             });
         }
         Ok(Self(Arc::new(Mutex::new(Store {
@@ -549,9 +682,11 @@ impl Sessions {
             };
             (
                 Launch {
+                    diagnostic: false,
                     model: s.snapshot.selection,
                     cwd: s.cwd.clone(),
                     key: None,
+                    route: None,
                     archive: Some(archive),
                 },
                 s.snapshot.revision,
@@ -589,7 +724,7 @@ impl Sessions {
 
     pub fn prepare_clear(&self, session: &str) -> Result<ClearTicket, Error> {
         let mut store = self.0.lock().unwrap();
-        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+        if store.busy() {
             return Err(Error::Busy);
         }
         let s = store.session(session)?;
@@ -611,7 +746,7 @@ impl Sessions {
             return Ok(false);
         }
         let mut store = self.0.lock().unwrap();
-        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+        if store.busy() {
             return Err(Error::Busy);
         }
         let s = store.session(&ticket.id)?;
@@ -696,6 +831,7 @@ impl Sessions {
                 requests: HashMap::new(),
                 history: VecDeque::new(),
                 listener: None,
+                attempt: None,
             },
         );
         Ok(snapshot)
@@ -714,7 +850,7 @@ impl Sessions {
             "confirm" => AccessMode::Confirm,
             _ => return Err(Error::BadRequest),
         };
-        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+        if store.busy() {
             return Err(Error::Busy);
         }
         let s = store.session(session)?;
@@ -745,6 +881,9 @@ impl Sessions {
                 )?);
             }
             s.snapshot.mode = mode;
+            if selection != s.snapshot.selection {
+                s.attempt = None;
+            }
             s.snapshot.selection = selection;
             s.snapshot.revision += 1;
             s.history.clear();
@@ -763,7 +902,7 @@ impl Sessions {
             return Ok(false);
         }
         let mut store = self.0.lock().unwrap();
-        if store.sessions.iter().any(Session::active) || store.changing_credentials {
+        if store.busy() {
             return Err(Error::Busy);
         }
         let index = store.index.clone().ok_or(Error::Database)?;
@@ -822,7 +961,7 @@ impl Sessions {
             return Err(Error::BadRequest);
         }
         let mut store = self.0.lock().unwrap();
-        let affected: Vec<_> = store
+        let mut affected: Vec<_> = store
             .sessions
             .iter()
             .filter(|s| s.snapshot.workspace_id == workspace && s.snapshot.selection.online())
@@ -838,6 +977,11 @@ impl Sessions {
             store.openai_consent.insert(workspace.to_owned());
         } else {
             store.openai_consent.remove(workspace);
+            if let Some(probe) = &store.probe
+                && affected.contains(&probe.session)
+            {
+                affected.push(probe.worker.clone());
+            }
             runtime
                 .invalidate(affected)
                 .map_err(|_| Error::Unavailable)?;
@@ -848,7 +992,7 @@ impl Sessions {
     // The native dialog must not hold the session mutex. Exclude starts until its guard drops.
     pub fn begin_credential_change(&self, runtime: &Runtime) -> Result<CredentialChange, Error> {
         let mut store = self.0.lock().unwrap();
-        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+        if store.busy() {
             return Err(Error::Busy);
         }
         let affected = store
@@ -964,7 +1108,7 @@ impl Sessions {
                 .unwrap_or(accepted)
                 .clone());
         }
-        if store.changing_credentials || store.sessions.iter().any(Session::active) {
+        if store.busy() {
             return Err(Error::Busy);
         }
         let s = store.session(session)?;
@@ -986,10 +1130,12 @@ impl Sessions {
         let model = Model::resolve(s.snapshot.selection.provider, s.snapshot.selection.model)?;
         let cwd = s.cwd.clone();
         let workspace = s.snapshot.workspace_id.clone();
+        if model.online() && !store.openai_consent.contains(&workspace) {
+            return Err(Error::Consent);
+        }
+        let route = store.network.resolve(model).map_err(Error::Proxy)?;
+        let attempt = Attempt::started(&route);
         let key = if model.online() {
-            if !store.openai_consent.contains(&workspace) {
-                return Err(Error::Consent);
-            }
             match credential() {
                 Ok(key) if !key.is_empty() => Some(key),
                 other => {
@@ -1008,7 +1154,9 @@ impl Sessions {
                 Some(session.to_owned()),
                 text,
                 Launch {
+                    diagnostic: false,
                     model,
+                    route: Some(route),
                     cwd,
                     key,
                     archive,
@@ -1020,6 +1168,7 @@ impl Sessions {
                 Fault::BadRequest => Error::BadRequest,
                 _ => Error::Unavailable,
             })?;
+        s.attempt = Some(attempt);
         let run_id = run.id;
         let state = RunState {
             run_id: run_id.clone(),

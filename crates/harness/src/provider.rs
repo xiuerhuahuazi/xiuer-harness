@@ -68,6 +68,8 @@ impl Model {
 
 // Only crosses a private Rust channel. Never serialize or derive Debug for this type.
 pub(crate) struct Launch {
+    pub diagnostic: bool,
+    pub route: Option<crate::network::Route>,
     pub model: Model,
     pub cwd: PathBuf,
     pub key: Option<String>,
@@ -106,7 +108,8 @@ pub(crate) fn failure_message(model: Model, code: &str) -> &'static str {
         "IO_ERROR" => "保存本机会话失败，请检查磁盘空间和权限。",
         "AUTH_REQUIRED" => "OpenAI 拒绝了凭据，请在设置中检查或替换密钥。",
         "MODEL_UNAVAILABLE" => "当前模型不可用，请检查账户权限或在设置中重新选择模型。",
-        "PROXY_ERROR" => "代理连接失败，请检查网络和代理设置。",
+        "PROXY_AUTH_REQUIRED" => "代理要求认证，暂不支持。请在设置的「网络诊断」中更换代理。",
+        "PROXY_ERROR" => "代理连接失败，请在设置的「网络诊断」中检查代理。",
         "NETWORK" => "连接中断，请检查网络后重新发送。",
         "CONFIG_ERROR" => "无法加载模型配置，请检查设置和本机适配器。",
         "TOOLSET_MISMATCH" => "工具集合不匹配，已阻止运行。请检查适配器版本。",

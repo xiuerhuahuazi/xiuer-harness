@@ -2,8 +2,11 @@ fn main() {
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
             println!("cargo:rerun-if-changed=src/vault.m");
+            println!("cargo:rerun-if-changed=src/network.m");
+            println!("cargo:rustc-link-lib=framework=SystemConfiguration");
             cc::Build::new()
                 .file("src/vault.m")
+                .file("src/network.m")
                 .flag("-fobjc-arc")
                 .compile("vault");
             println!("cargo:rustc-link-lib=framework=Security");
@@ -11,8 +14,11 @@ fn main() {
         }
         Ok("windows") => {
             println!("cargo:rerun-if-changed=src/vault.c");
+            println!("cargo:rerun-if-changed=src/network.c");
+            println!("cargo:rustc-link-lib=winhttp");
             cc::Build::new()
                 .file("src/vault.c")
+                .file("src/network.c")
                 .flag_if_supported("/utf-8")
                 .compile("vault");
             println!("cargo:rustc-link-lib=credui");

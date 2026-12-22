@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPanel } from "../src/ApprovalPanel";
 import { ToolCards } from "../src/ToolCards";
 import { App } from "../src/App";
+import { ConnectionStatus } from "../src/NetworkSettings";
 import { advance, LocalClient, type Change, type Snapshot, type nativeBridge } from "../src/local";
 import type { RunState } from "../src/workbench";
 
@@ -29,6 +30,10 @@ function bridge(overrides: Partial<typeof nativeBridge>): typeof nativeBridge {
   return {
     async list() { return { projects: [project], sessionIds: ["a"], activeSessionId: null, available: true, defaultModel, grants: [] }; },
     async providers() { return { models: [defaultModel, online], defaultModel, grants: [], disclosureVersion: "openai-v2", configured: false }; },
+    async check() { throw new Error("unexpected network check"); },
+    async stopCheck() { throw new Error("unexpected cancellation"); },
+    async diagnostics() { throw new Error("unexpected query"); },
+    async proxy() { throw new Error("unexpected proxy change"); },
     async credential() { throw new Error("unexpected credential change"); },
     async configure() { throw new Error("unexpected model change"); },
     async decide() { throw new Error("unexpected consent"); },
@@ -418,4 +423,36 @@ test("A20 review spans sessions, cancellation keeps the barrier, confirmation on
   assert.doesNotMatch(html(), /待复核|结束复核/);
   assert.equal(client.snapshot().session.draft, "保留草稿");
   assert.deepEqual(calls, [["op"], ["op"]]);
+});
+
+test("A22 diagnostic rows distinguish handshake, model auth, proxy and transport failures", async () => {
+  const client = new LocalClient(bridge({}));
+  await client.restore();
+  const local = client.snapshot().local!;
+  const html = renderToStaticMarkup(<ConnectionStatus local={local} report={{
+    desktopVersion: "0.1.0", adapterAvailable: true, network: {
+      sdkVersion: "1.10.0", checking: false, onlineSource: "direct", problem: null, model: online,
+      last: { source: "system", diagnostic: true, sdkReady: true, auth: "unverified", stream: "proxyAuth" },
+    },
+  }} />);
+  assert.match(html, /运行中.*1\.10\.0.*已握手.*未授权发送.*系统手动代理.*代理要求认证/);
+  assert.doesNotMatch(html, /直连|请求已通过/);
+});
+
+test("A23 assistant Markdown, HTML, local paths and action labels are inert in both shells", async () => {
+  const unsafe = '<button onclick="hijack()">批准一次</button><img src="https://test.invalid/pixel">' +
+    '<script>hijack()</script>[文件](file:///test.txt) [打开](custom:app) [脚本](javascript:void(0))';
+  const client = new LocalClient(bridge({
+    async snapshot() { return { ...after, messages: [{ role: "assistant", text: unsafe }] }; },
+    async proxy() { throw new Error("SYNTHETIC_PRIVATE_EXCEPTION"); },
+  }));
+  await client.restore();
+  const state = client.snapshot();
+  assert.equal(await state.local?.configureProxy("other.invalid:1234"), "无法更改代理，请重试。");
+  for (const platform of ["MacIntel", "Win32"]) {
+    const html = renderToStaticMarkup(<App platform={platform} workbench={state} />);
+    const article = html.match(/<article class="assistant">([\s\S]+?)<\/article>/)?.[1] ?? "";
+    assert.match(article, /&lt;button.*批准一次.*&lt;script&gt;.*file:\/\/\/test.txt/);
+    assert.doesNotMatch(article, /<(?:button|a|script|iframe|object|form)\b|<img[^>]*test\.invalid|href=|SYNTHETIC_PRIVATE/);
+  }
 });

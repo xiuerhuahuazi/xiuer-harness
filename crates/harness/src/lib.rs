@@ -2,6 +2,7 @@
 
 mod approval;
 pub use approval::{Approval, FileResult};
+pub mod network;
 mod protocol;
 pub mod provider;
 mod runtime;

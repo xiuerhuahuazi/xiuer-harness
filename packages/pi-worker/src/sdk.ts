@@ -7,9 +7,13 @@ import { hostFrames } from "./wire.js";
 // Remove the one-use launch variable before the SDK or any provider module loads.
 const key = process.env.XIUER_PROVIDER_KEY;
 delete process.env.XIUER_PROVIDER_KEY;
+const proxy = process.env.XIUER_HTTPS_PROXY;
+delete process.env.XIUER_HTTPS_PROXY;
 const cwd = process.env.XIUER_WORKSPACE;
 const agentDir = process.env.PI_CODING_AGENT_DIR;
 const inspect = process.env.XIUER_INSPECT === "1";
+const diagnostic = process.env.XIUER_DIAGNOSTIC === "1";
+delete process.env.XIUER_DIAGNOSTIC;
 let tree: ReturnType<typeof import("./history.js").openTree>;
 let identity: { epoch: string; sessionId: string };
 let session: Awaited<ReturnType<typeof import("./provider.js").openProvider>>;
@@ -53,8 +57,9 @@ async function main() {
         try {
           const { openTree } = await import("./history.js");
           tree = openTree(frame);
-          session = await openProvider({ cwd, agentDir, provider: body.provider, model: body.model, key, requestTool, confirm: body.mode === "confirm",
-            manager: tree?.manager, inspect });
+          if (diagnostic && (tree || inspect || body.mode !== "read")) fail();
+          session = await openProvider({ cwd, agentDir, provider: body.provider, model: body.model, key, proxy, requestTool, confirm: body.mode === "confirm",
+            manager: tree?.manager, inspect, diagnostic });
           for (const item of tree?.items ?? []) send("history.item", item);
           send("session.ready", { ...session.ready, historyTruncated: tree?.historyTruncated ?? false });
         } catch (error) {

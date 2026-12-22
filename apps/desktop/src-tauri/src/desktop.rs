@@ -58,6 +58,20 @@ enum Decision {
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+enum ProxyPolicy {
+    System {},
+    Manual { address: String },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CheckScope {
+    Local,
+    Network,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "command", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum Request {
     #[serde(rename = "workspace.list")]
@@ -77,6 +91,17 @@ enum Request {
     },
     #[serde(rename = "session.focus")]
     Focus { session_id: String },
+    #[serde(rename = "diagnostics.check")]
+    Diagnostics {
+        session_id: Option<String>,
+        provider: Option<String>,
+        model: Option<String>,
+        scope: CheckScope,
+    },
+    #[serde(rename = "diagnostics.cancel")]
+    CancelCheck { session_id: String },
+    #[serde(rename = "proxy.configure")]
+    Proxy { policy: ProxyPolicy },
     #[serde(rename = "provider.list")]
     Providers {},
     #[serde(rename = "provider.configure")]
@@ -140,6 +165,7 @@ fn response(result: Result<Value, Error>) -> Value {
             failure("BAD_REQUEST", "请求内容或会话无效，请检查后再试。", false)
         }
         Err(Error::Busy) => failure("BUSY", "请等待当前任务或凭据操作结束。", true),
+        Err(Error::Proxy(problem)) => failure("PROXY_ERROR", problem.message(), false),
         Err(Error::Consent) => failure(
             "CONSENT_REQUIRED",
             "请先在设置中允许向 OpenAI 发送本项目的对话。",
@@ -311,6 +337,18 @@ impl DesktopRuntime {
                 self.harness
                     .focus(&session_id)
                     .map_err(|_| Error::Unavailable)?;
+                Ok(Value::Null)
+            }
+            Request::Diagnostics { .. } => Err(Error::BadRequest),
+            Request::CancelCheck { session_id } => {
+                sessions.cancel_check(&self.harness, Some(&session_id))?;
+                Ok(Value::Null)
+            }
+            Request::Proxy { policy } => {
+                sessions.set_proxy(match &policy {
+                    ProxyPolicy::System {} => None,
+                    ProxyPolicy::Manual { address } => Some(address),
+                })?;
                 Ok(Value::Null)
             }
             Request::Providers {} => Ok(json!({
@@ -590,24 +628,102 @@ async fn browse(window: &WebviewWindow, request: Request) -> Result<Value, Error
     .map_err(|_| Error::Unavailable)?
 }
 
+async fn diagnostics(
+    window: &WebviewWindow,
+    session: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    scope: CheckScope,
+) -> Result<Value, Error> {
+    let selected = match (provider, model) {
+        (Some(p), Some(m)) => Some(Model::resolve(&p, &m)?),
+        (None, None) if session.is_none() && matches!(scope, CheckScope::Local) => None,
+        _ => return Err(Error::BadRequest),
+    };
+    let state = window.state::<Host>();
+    let (sessions, available) = {
+        let guard = state.lock().unwrap();
+        let host = guard.as_ref().ok_or(Error::Unavailable)?;
+        (host.sessions.clone(), host.available)
+    };
+    let mut report = sessions.diagnostics(session.as_deref())?;
+    if report.model != selected {
+        return Err(Error::BadRequest);
+    }
+    if let CheckScope::Network = scope {
+        let selected = selected.ok_or(Error::BadRequest)?;
+        let id = session.ok_or(Error::BadRequest)?;
+        if selected.provider == "mock" {
+            return Err(Error::Model);
+        }
+        if selected.online() {
+            let workspace = sessions.snapshot(&id)?.workspace_id;
+            if !sessions.grants().contains(&workspace) {
+                return Err(Error::Consent);
+            }
+            let send = "发送测试";
+            let answer=AsyncMessageDialog::new().set_parent(window)
+                .set_title("测试在线模型连接？")
+                .set_description(format!("将向 OpenAI 的 {} 发送固定测试句「请只回复『连接成功』。」可能产生费用。不会发送项目文件、会话历史或草稿。",selected.model))
+                .set_buttons(MessageButtons::OkCancelCustom("取消".into(),send.into())).show().await;
+            if answer != MessageDialogResult::Custom(send.into()) {
+                return Ok(Value::Null);
+            }
+        }
+        let (runtime, vault, lock) = {
+            let guard = state.lock().unwrap();
+            let host = guard.as_ref().ok_or(Error::Unavailable)?;
+            (host.harness.clone(), host.vault, host.lock.clone())
+        };
+        report = async_runtime::spawn_blocking(move || {
+            let _lock = lock;
+            sessions.check_network(&runtime, &id, selected, || vault.key())?;
+            sessions.diagnostics(Some(&id))
+        })
+        .await
+        .map_err(|_| Error::Unavailable)??;
+    }
+    Ok(
+        json!({"desktopVersion": env!("CARGO_PKG_VERSION"),"adapterAvailable":available,"network": report}),
+    )
+}
+
+// Only the bundled main page can navigate this WebView or call the host.
+fn trusted_page(label: &str, url: &tauri::Url) -> bool {
+    label == "main"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            (url.scheme(), url.host_str()),
+            ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+        )
+        && matches!(url.path(), "/" | "/index.html" | "")
+}
+
 #[tauri::command]
 async fn workbench(window: WebviewWindow, request: Value) -> Value {
     if window.label() != "main" && request["command"] == "approval.decide" {
         return response(Err(Error::StaleApproval));
     }
-    if window.label() != "main"
-        || !window.url().is_ok_and(|u| {
-            matches!(
-                (u.scheme(), u.host_str()),
-                ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
-            )
-        })
+    if !window
+        .url()
+        .is_ok_and(|url| trusted_page(window.label(), &url))
     {
         return failure("DENIED", "当前窗口无权使用本机工作台。", false);
     }
     let Ok(request) = serde_json::from_value::<Request>(request) else {
         return response(Err(Error::BadRequest));
     };
+    if let Request::Diagnostics {
+        session_id,
+        provider,
+        model,
+        scope,
+    } = request
+    {
+        return response(diagnostics(&window, session_id, provider, model, scope).await);
+    }
     if let Request::Acknowledge { operation_id } = request {
         return response(acknowledge(&window, &operation_id).await);
     }
@@ -679,14 +795,22 @@ async fn workbench(window: WebviewWindow, request: Value) -> Value {
 }
 
 pub fn builder() -> tauri::Builder<Wry> {
-    tauri::Builder::default().invoke_handler(tauri::generate_handler![workbench])
+    tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<Wry>::new("workbench-origin")
+                .on_navigation(|webview, url| trusted_page(webview.label(), url))
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![workbench])
 }
 
 pub fn handle_event(app: &AppHandle, event: RunEvent) {
     let state = app.state::<Host>();
     match event {
         RunEvent::Exit => {
-            state.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(host) = state.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = host.sessions.cancel_check(&host.harness, None);
+            }
         }
         RunEvent::WindowEvent {
             event: WindowEvent::CloseRequested { api, .. },
@@ -741,9 +865,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a23_only_the_bundled_main_page_can_navigate_or_call_the_host() {
+        for valid in [
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+        ] {
+            let url = tauri::Url::parse(valid).unwrap();
+            assert!(trusted_page("main", &url));
+            assert!(!trusted_page("other", &url));
+        }
+        for denied in [
+            "https://example.invalid",
+            "file:///example.md",
+            "javascript:void(0)",
+            "tauri://localhost/other",
+            "http://tauri.localhost:3000/",
+            "https://tauri.localhost.invalid",
+            "https://example.invalid@tauri.localhost/",
+            "custom:external",
+        ] {
+            assert!(!trusted_page("main", &tauri::Url::parse(denied).unwrap()));
+        }
+    }
+
+    #[test]
     fn incoming_requests_cannot_choose_paths_or_override_window_identity() {
         for request in [
             json!({"command":"workspace.pick","path":"arbitrary"}),
+            json!({"command":"diagnostics.check","scope":"network","url":"https://untrusted.invalid"}),
+            json!({"command":"diagnostics.check","scope":"local","includeSecrets":true}),
+            json!({"command":"diagnostics.check","scope":"network","confirmed":true}),
+            json!({"command":"diagnostics.check","scope":"network","text":"override"}),
+            json!({"command":"diagnostics.check","scope":"remote"}),
+            json!({"command":"proxy.configure","policy":{"mode":"system","address":"other"}}),
+            json!({"command":"proxy.configure","policy":{"mode":"manual","address":"localhost:88","key":"x"}}),
+            json!({"command":"proxy.configure","policy":{"mode":"direct"}}),
+            json!({"command":"run.start","sessionId":"a","clientRequestId":"b","text":"c","proxy":"other"}),
             json!({"command":"recovery.acknowledge","operationId":"op","confirmed":true}),
             json!({"command":"recovery.acknowledge","operationId":"op","path":"other"}),
             json!({"command":"recovery.acknowledge","operationId":"op","decision":"restore"}),

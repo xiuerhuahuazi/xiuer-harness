@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { draftError, type Approval, type ReviewNotice, type FileOutcome, type Mode, type Message, type Project, type Providers, type RunState, type Selection, type Session, type ToolCall, type Workbench } from "./workbench";
+import { draftError, type Approval, type ReviewNotice, type FileOutcome, type Mode, type NetworkReport, type Message, type Project, type Providers, type RunState, type Selection, type Session, type ToolCall, type Workbench } from "./workbench";
 
 type Workspace = { workspaceId: string; name: string; displayPath: string; readable?: boolean; practice?: boolean; mode: "read" };
 type Index = { reviews?: ReviewNotice[]; historyPath?: string; projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
@@ -39,6 +39,14 @@ export const nativeBridge = {
   list: () => request<Index>("workspace.list"),
   pick: (temporary: boolean) => request<Workspace | null>(temporary ? "workspace.temporary" : "workspace.pick"),
   open: (workspaceId: string, selection: Selection) => request<Snapshot>("session.open", { workspaceId, ...selection }),
+  diagnostics: (sessionId: string, selection?: Selection) => request<NetworkReport>("diagnostics.check",
+    { sessionId: sessionId || null, ...selection, scope: "local" }),
+  check: (sessionId: string, selection: Selection) => request<NetworkReport | null>("diagnostics.check",
+    { sessionId, ...selection, scope: "network" }),
+  stopCheck: (sessionId: string) => request<null>("diagnostics.cancel", { sessionId }),
+  proxy: (address: string | null) => request<null>("proxy.configure", {
+    policy: address === null ? { mode: "system" } : { mode: "manual", address },
+  }),
   providers: () => request<Providers>("provider.list"),
   credential: (action: "set" | "remove") => request<{ configured: boolean }>("provider.configure", { provider: "openai", action }),
   decide: (workspaceId: string, disclosureVersion: string, allow: boolean) =>
@@ -142,6 +150,7 @@ export class LocalClient {
   private available = false;
   private error?: string;
   private listeners = new Set<() => void>();
+  private diagnostics = (id: string, selection?: Selection) => this.api.diagnostics(id, selection);
   private state = this.materialize();
 
   constructor(private readonly api = nativeBridge) {}
@@ -192,6 +201,16 @@ export class LocalClient {
       local: {
         reviews: this.reviews, acknowledge: id => this.acknowledge(id),
         clear: () => this.clear(session.id), historyPath: this.historyPath,
+        diagnostics: this.diagnostics,
+        checkConnection: async selection => {
+          try { return await this.api.check(session.id, selection); }
+          catch (error) { return error instanceof CommandError ? error.message : "连接测试未完成，请刷新状态。"; }
+        },
+        stopCheck: async () => { await this.api.stopCheck(session.id); },
+        configureProxy: async address => {
+          try { return await this.api.proxy(address); }
+          catch (error) { return error instanceof CommandError ? error.message : "无法更改代理，请重试。"; }
+        },
         providers: this.providers, allowed: this.grants.includes(session.projectId), updating: this.updating,
         refreshProviders: () => { void this.updateProviders(); },
         credential: action => { void this.updateProviders(() => this.api.credential(action)); },

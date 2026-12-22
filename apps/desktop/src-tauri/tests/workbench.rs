@@ -12,8 +12,9 @@ fn main() {
     let read = std::env::args().any(|arg| arg == "--local-qwen-read");
     let approval = std::env::args().any(|arg| arg == "--local-qwen-approval");
     let ordinary = std::env::args().any(|arg| arg == "--local-qwen-recovery");
+    let probe = std::env::args().any(|arg| arg == "--local-qwen-diagnostics");
     let local_qwen =
-        read || approval || ordinary || std::env::args().any(|arg| arg == "--local-qwen");
+        read || approval || ordinary || probe || std::env::args().any(|arg| arg == "--local-qwen");
     assert!(!local_qwen || std::env::var_os("CI").is_none());
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target")
@@ -131,9 +132,15 @@ fn main() {
         );
         return;
     }
+    if probe {
+        println!(
+            "PASS  Local Qwen diagnostics, isolated probe, no history or proxy connection, clean restart."
+        );
+        return;
+    }
     if local_qwen {
         println!(
-            "PASS  Local Ollama Qwen in a new workbench session, one fixed prompt and read-only recovery."
+            "PASS  Local Ollama Qwen, explicit online proxy unused, verified handshake and stream, no retained proxy on restart."
         );
         return;
     }
@@ -422,6 +429,32 @@ fn smoke(
         return;
     }
     click(".start-actions button:last-child");
+    // A closed proxy would fail the run. A listening one also detects any attempted use.
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let network = || {
+        click(".toolbar button.mode");
+        click("[data-tab=\"network\"]");
+        wait("document.querySelector('.network-status')?.textContent.includes('运行中')");
+    };
+    let apply_proxy = |address: &str| {
+        window.eval(format!(r#"(() => {{
+            const field = document.querySelector('.proxy-settings input');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, {});
+            field.dispatchEvent(new Event('input', {{bubbles:true}}));
+        }})()"#,serde_json::to_string(address).unwrap())).unwrap();
+        click(".apply-proxy");
+        wait("document.querySelector('.proxy-settings input')?.value === ''");
+    };
+    network();
+    wait("document.querySelector('[data-source=\"direct\"]')");
+    apply_proxy("user:private@host.invalid:8000");
+    wait(
+        "document.querySelector('.network-settings [role=alert]')?.textContent.includes('认证') && !document.querySelector('.network-settings').textContent.includes('private')",
+    );
+    apply_proxy(&trap.local_addr().unwrap().to_string());
+    wait("document.querySelector('[data-source=\"application\"]')");
+    click("dialog [aria-label=\"关闭\"]");
     if local_qwen {
         click(".toolbar button.mode");
         click("[data-provider=\"ollama\"]");
@@ -430,6 +463,51 @@ fn smoke(
         wait(
             "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && !document.querySelector('.user')",
         );
+        if std::env::args().any(|arg| arg == "--local-qwen-diagnostics") {
+            type_text("SYNTHETIC_DRAFT");
+            network();
+            let started = Instant::now();
+            click(".run-check");
+            wait(
+                "document.querySelector('.network-settings')?.textContent.includes('最近一次连接测试') && document.querySelector('.run-check')",
+            );
+            wait(
+                "document.querySelector('[data-success=true]') && document.querySelector('[data-source=application]') && document.querySelector('.network-status')?.textContent.includes('本机回环') && document.querySelector('.network-status')?.textContent.includes('已握手')",
+            );
+            assert_eq!(
+                trap.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            click("dialog [aria-label=\"关闭\"]");
+            wait(
+                "!document.querySelector('article') && document.querySelector('textarea')?.value === 'SYNTHETIC_DRAFT'",
+            );
+            {
+                let state = window.state::<std::sync::Mutex<Option<DesktopRuntime>>>();
+                let guard = state.lock().unwrap();
+                let host = guard.as_ref().unwrap();
+                for id in host.sessions.list() {
+                    let view = host.sessions.snapshot(&id).unwrap();
+                    assert!(
+                        view.run.is_none() && view.messages.is_empty() && view.tools.is_empty()
+                    );
+                    assert!(!host.index.tree(&id).unwrap().exists());
+                }
+            }
+            println!(
+                "Local connection check in {:.2}s",
+                started.elapsed().as_secs_f64()
+            );
+            restart();
+            wait(
+                "!document.body?.dataset.beforeRestart && document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B')",
+            );
+            network();
+            wait(
+                "document.querySelector('[data-source=direct]') && document.querySelector('.network-status')?.textContent.includes('尚未测试')",
+            );
+            return;
+        }
         click(".suggestions button");
         wait("document.querySelector('textarea')?.value === '请只回复「连接成功」。'");
         let started = Instant::now();
@@ -461,6 +539,15 @@ fn smoke(
                 view.messages[1].text.chars().count()
             );
         }
+        network();
+        wait(
+            "document.querySelector('.network-status')?.textContent.includes('本机回环') && document.querySelector('.network-status')?.textContent.includes('已握手') && document.querySelector('.network-status')?.textContent.includes('无需密钥') && document.querySelector('[data-success=true]') && document.querySelector('[data-source=application]')",
+        );
+        assert_eq!(
+            trap.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        click("dialog [aria-label=\"关闭\"]");
         println!(
             "Local completion in {:.2}s",
             started.elapsed().as_secs_f64()
@@ -469,8 +556,21 @@ fn smoke(
         wait(
             "!document.body?.dataset.beforeRestart && document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && document.querySelectorAll('.user').length === 1 && document.querySelectorAll('.assistant').length === 1 && document.querySelector('.assistant p')?.textContent.trim() === '连接成功' && !document.querySelector('.progress')",
         );
+        network();
+        wait(
+            "document.querySelector('[data-source=direct]') && document.querySelector('.network-status')?.textContent.includes('尚未测试')",
+        );
+        click("dialog [aria-label=\"关闭\"]");
         return;
     }
+    network();
+    click(".reset-proxy");
+    wait("document.querySelector('[data-source=direct]')");
+    assert_eq!(
+        trap.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    click("dialog [aria-label=\"关闭\"]");
     type_text("/retry");
     window.eval(r#"(() => {
         const field = document.querySelector("textarea");
@@ -574,5 +674,24 @@ fn smoke(
         "document.querySelector('.clear-history') && !document.querySelector('.clear-history').disabled",
     );
     click("[aria-label=\"关闭详情\"]");
+    click(".session[title=\"/retry\"]");
+    wait("document.querySelector('.user p')?.textContent === '/retry'");
+    type_text("/untrusted-message");
+    click(send);
+    wait(
+        "!document.querySelector('.progress') && document.querySelector('.assistant:last-of-type p')?.textContent.includes('file:///example.md')",
+    );
+    wait(
+        "!document.querySelector('.assistant p :is(a,button,img,script,iframe,form)') && !window.hijacked",
+    );
+    click(".assistant:last-of-type p");
+    wait(
+        "!window.hijacked && !document.querySelector('dialog') && !document.querySelector('.approval')",
+    );
+    network();
+    wait(
+        "document.querySelector('.network-status')?.textContent.includes('模拟完成') && !document.querySelector('.network-settings').textContent.includes('example.md')",
+    );
+    click("dialog [aria-label=\"关闭\"]");
     practice();
 }

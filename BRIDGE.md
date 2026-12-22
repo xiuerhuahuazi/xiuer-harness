@@ -32,9 +32,19 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 | `approval.decide` | `approvalId, decision` | decision 仅为 approve 或 reject，返回 accepted 或 `STALE_APPROVAL`。停止走 `run.cancel` |
 | `run.snapshot` | `sessionId, runId?` | 返回 `revision, run, messages, tools, pendingApproval, fileOutcome` |
 | `run.subscribe` | `sessionId, afterRevision` 和专用 Channel | 返回连续增量，过旧则返回 `RESYNC_REQUIRED` |
-| `diagnostics.check` | `provider, model, scope` | scope 取 local 或 network。后者需用户触发并提示可能消耗额度，使用固定非敏感输入 |
+| `diagnostics.check` | `sessionId, provider, model, scope` | local 只读本机状态，network 由用户主动测试，使用固定输入。在线测试要确认可能产生的费用 |
+| `diagnostics.cancel` | `sessionId` | 停止该会话的连接测试，不停止聊天任务。返回 null |
+| `proxy.configure` | `policy` | 仅空闲时允许。选 `{"mode":"system"}` 或 `{"mode":"manual","address":"host:port"}`。成功返回 null |
 
-### T08 本机工作台绑定
+### T09 诊断和代理
+
+- 主窗口仅允许内置入口页调用命令。诊断拒绝 URL、任意提示、凭据、测试确认标记及其他额外字段。已选会话须匹配本机登记的提供商和模型，无会话时仅允许 local 且省略模型和会话标识。
+- local 查询与 network 测试均返回 `{desktopVersion, adapterAvailable, network}`。其中 network 只含 `sdkVersion, model, onlineSource, problem, checking, last`。版本为本机构建要求，握手通过才标记 sdkReady。onlineSource 表示下次在线发送的来源，取 direct、bypass、system 或 application。problem 为 null 或 automatic、unsupported、auth、unavailable。存在 problem 时阻止在线发送。
+- last 为本次启动后该会话最近一次请求或测试的 `{diagnostic, source, sdkReady, auth, stream}`，没有则为 null。实际来源另含 loopback 或 offline。鉴权分为 notRequired、unverified、accepted 和 rejected。stream 使用[受控状态枚举](apps/desktop/ui/src/workbench.ts)，不得携带错误正文。检查状态不读取密钥或请求模型。
+- network 仅允许明确选定的本机或在线模型。在线测试检查项目授权并弹出原生费用确认，取消返回 null。测试过程独占运行槽，使用新会话编号、无存档及目录授权的适配器。固定测试句由 Rust 产生，不向界面发送模型输出，正常结束、中止或超时均回收该进程。
+- 指定代理只接受无认证 HTTP 主机和端口。切换失败保留上一次配置。系统设置不写回。仅在线模型通过清空继承环境的启动通道接收已校验的代理，导入 SDK 前移除启动变量。地址不进管道帧或诊断结果。历史查看、模拟和 Qwen 不接收代理。未成功的 HTTP 响应只处理状态码。隧道建立失败使用 PROXY_ERROR，[407 样例](contracts/examples/15-proxy-auth.jsonl)使用 PROXY_AUTH_REQUIRED，禁止回退。v1 增补错误枚举，Rust 与适配器须一起升级。
+
+### T09 本机工作台绑定
 
 主窗口本地页面通过 `invoke("workbench", { request })` 发送带 `command` 的对象。Rust 依据调用来源核对窗口标签和本地来源，拒绝未知字段和命令。现有窗口权限不变。具体字段由 `apps/desktop/ui/src/local.ts` 和 `apps/desktop/src-tauri/src/desktop.rs` 绑定，原生窗口测试覆盖实际序列化。
 
@@ -88,7 +98,7 @@ T01 仅允许主窗口 `main` 的本地页面调用下列 Tauri 窗口能力。�
 - 单个工作进程绑定一个会话和一个 epoch。Rust 使用可信绝对路径启动随包 Node 和适配层。工作进程实际启动目录为受信应用目录。通过仅本次启动的受控配置传入工作区、私有 agentDir 和会话存储位置，SDK 的逻辑 cwd 使用已选项目。清除不必要的预加载、代理和全局环境。仅为所选提供商注入必要凭据，严禁打印进程环境。
 - 一个活动会话可连续处理多个运行，上一轮终结后才接收下一轮。切换或变更配置后在空闲时释放订阅、调用 `dispose()` 并退出。新进程分配新 epoch。历史只读查看需使用只读快照或已完成会话的只读投影，不允许第二个写者。
 - stdin 接收 Rust 帧，stdout 只发送 Pi 帧。每行一个 UTF-8 JSON 对象，无 BOM，LF 结尾，接收时兼容 CRLF。不得按其他 Unicode 分隔符切割。内容中的换行由 JSON 编码。单帧上限 2 MiB，按编码后字节限制，超限不得无限缓存。
-- 每个方向从 seq=1 独立递增。发送序列化，接收循环不可等待整次 `prompt()` 或工具批准。控制消息优先于尚未编号的文本批次。子进程日志进入限量、脱敏的 stderr，禁止将原始异常或环境变量直接转发给界面。
+- 每个方向从 seq=1 独立递增。发送序列化，接收循环不可等待整次 `prompt()` 或工具批准。控制消息优先于尚未编号的文本批次。宿主丢弃子进程 stderr，禁止将原始异常或环境变量直接转发给界面。
 - 未知版本、重复 JSON 键、结构错误、发送方向错误、身份不匹配或序号缺口均终止本次管道，撤销未决审批并标记中断。旧 epoch 的迟到帧隔离丢弃。相同序号且字节一致的已处理帧可丢弃，不重做动作。协议 v1 不支持在旧管道上续传。
 - 握手 10 秒未完成则显示启动超时。正常关闭最多等待 3 秒。取消按 R12 执行。无文本输出不等于进程已死，等待审批、模型排队和网络重试分别显示状态。
 

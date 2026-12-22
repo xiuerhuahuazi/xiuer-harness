@@ -130,7 +130,9 @@ impl Runtime {
             None,
             text,
             Launch {
+                diagnostic: false,
                 model: MOCK,
+                route: None,
                 cwd: PathBuf::new(),
                 key: None,
                 archive: None,
@@ -181,6 +183,28 @@ impl Runtime {
             ))
             .map_err(|_| Fault::Unavailable)?;
         rx.recv().map_err(|_| Fault::Unavailable)?
+    }
+
+    pub(crate) fn probe(
+        &self,
+        worker: String,
+        model: Model,
+        route: crate::network::Route,
+        key: Option<String>,
+    ) -> Result<Run, Fault> {
+        // Fresh worker identity and private logical cwd. No archive, file grants or chat text.
+        self.start_for(
+            Some(worker),
+            "请只回复「连接成功」。",
+            Launch {
+                model,
+                cwd: self.home.clone(),
+                key,
+                route: Some(route),
+                archive: None,
+                diagnostic: true,
+            },
+        )
     }
 
     // The credential-free reader cannot send run.start or displace the foreground worker.
@@ -264,6 +288,7 @@ struct Worker {
     bridge: Bridge,
     model: Model,
     credential_tag: Option<u64>,
+    route: Option<crate::network::Route>,
 }
 
 struct Driver {
@@ -429,6 +454,7 @@ impl Driver {
         if self.worker.as_ref().is_some_and(|w| {
             w.model != model
                 || w.credential_tag != credential_tag
+                || w.route != config.route
                 || w.bridge.mode != config.archive.as_ref().map(|a| a.mode).unwrap_or_default()
         }) {
             self.retire();
@@ -447,6 +473,7 @@ impl Driver {
                 bridge,
                 model,
                 credential_tag,
+                route: config.route,
             });
         }
         let epoch = self.worker.as_ref().unwrap().bridge.epoch.clone();

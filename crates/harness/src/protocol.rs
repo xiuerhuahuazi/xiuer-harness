@@ -172,7 +172,7 @@ impl Bridge {
                 self.truncated = b["historyTruncated"] == true;
                 if b["provider"] != self.model.provider
                     || b["model"] != self.model.model
-                    || b["sdkVersion"] != "1.10.0"
+                    || b["sdkVersion"] != crate::network::SDK_VERSION
                     || self
                         .expected_pi
                         .as_ref()

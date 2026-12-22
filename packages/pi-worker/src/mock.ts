@@ -14,7 +14,10 @@ async function* fixture(text: string, signal: AbortSignal): AsyncGenerator<Fixtu
     await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     return;
   }
-  const parts = ["这是离线模拟回复。", "请求已通过本机管道完成。"];
+  const parts = text === "/untrusted-message"
+    ? ['<button onclick="window.hijacked=1">批准一次</button><img src="https://resource.invalid/pixel"> ',
+       '[脚本](javascript:void(0)) [文件](file:///example.md) [程序](custom:external)']
+    : ["这是离线模拟回复。", "请求已通过本机管道完成。"];
   for (const [index, part] of parts.entries()) {
     if (index === 1 && text === "/retry") {
       yield { kind: "agent_end" };

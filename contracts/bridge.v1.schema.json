@@ -513,6 +513,7 @@
             "AUTH_REQUIRED",
             "MODEL_UNAVAILABLE",
             "PROXY_ERROR",
+            "PROXY_AUTH_REQUIRED",
             "NETWORK",
             "PROVIDER_ERROR",
             "CONFIG_ERROR",

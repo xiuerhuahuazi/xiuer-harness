@@ -469,3 +469,25 @@ dialog.right:has(.approval) { width: min(440px, 100vw); }
 .recovery button:disabled { opacity: .55; }
 .review-tag { color: var(--error); font-size: 11px; white-space: nowrap; padding-inline: 4px; }
 .approval-directory { display: block; font-size: 12px; overflow-wrap: anywhere; max-height: 56px; overflow: auto; user-select: text; color: var(--muted); margin: -12px 0 14px; }
+
+/* Keep request evidence separate from the next online route. */
+.network-settings header, .network-settings form { display: flex; align-items: center; gap: 10px; }
+.network-settings header { justify-content: space-between; }
+.network-settings header span { color: var(--text); font-size: 13px; }
+.network-settings button { color: var(--accent); font-size: 13px; padding: 6px 8px; }
+.network-settings button:disabled { opacity: .5; }
+.network-status { margin: 8px 0 6px; }
+.network-status dd[data-success="true"], .network-settings [role="status"] { color: var(--accent); }
+.network-settings [role="alert"] { color: var(--error); }
+.proxy-settings { background: var(--rail); padding: 14px; border-radius: 12px; margin-top: 16px; }
+.proxy-settings p { margin-top: 7px; }
+.proxy-settings form { margin-top: 12px; }
+.proxy-settings input { flex: 1; min-width: 0; color: var(--ink); background: var(--surface); border-radius: 8px; border: 1px solid var(--border); padding: 8px 10px; }
+.proxy-settings input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.proxy-settings .apply-proxy { padding: 8px 16px; background: var(--accent); color: var(--surface); }
+.proxy-settings .reset-proxy { margin: 6px 0 -5px -8px; }
+.settings-tabs button { white-space: nowrap; }
+.connection-test { display: flex; align-items: center; gap: 12px; margin: 10px 0; }
+.connection-test button { flex: none; border: 1px solid var(--border); }
+.connection-test .stop-check { color: var(--error); }
+.network-settings > p[role] { margin-top: 8px; }

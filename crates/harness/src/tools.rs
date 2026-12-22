@@ -300,6 +300,8 @@ mod tests {
                 .begin(&session, "r", "req", "epoch", "read", 1)
                 .unwrap();
             let config = Launch {
+                diagnostic: false,
+                route: None,
                 cwd,
                 model: QWEN,
                 key: None,

@@ -48,5 +48,5 @@ fn bridge_v1_fixtures_match_schema_and_tool_policy() {
             }
         }
     }
-    assert_eq!(counts, (153, 22));
+    assert_eq!(counts, (160, 24));
 }
