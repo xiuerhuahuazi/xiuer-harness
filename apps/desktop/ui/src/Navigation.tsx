@@ -1,0 +1,94 @@
+import { useState } from "react";
+import { Icon } from "./Icon";
+import { filterSessions, isSubmitKey, sessionLabel, type Workbench } from "./workbench";
+
+type SessionsProps = Pick<Workbench, "projects" | "sessions" | "select">;
+
+type NavigationProps = SessionsProps & Pick<Workbench, "create" | "playing"> & {
+  selected: Workbench["session"];
+  search: () => void;
+  settings: () => void;
+  collapse: () => void;
+  modifier: string;
+  titlebar?: "macos" | "windows";
+};
+
+export function Navigation({
+  projects, sessions, selected, playing, select, create, search, settings, collapse, modifier, titlebar,
+}: NavigationProps) {
+  return (
+    <nav className="navigation" aria-label="项目与会话">
+      <div className="brand" data-tauri-drag-region={titlebar ? "deep" : undefined}>
+        {titlebar !== "macos" && (
+          <>
+            <img src="/mark.svg" alt="" width="30" height="30" draggable={false} />
+            <strong>Xiuer</strong>
+            <span>Harness</span>
+          </>
+        )}
+        <button className="icon-button" aria-label="收起侧栏" title="收起侧栏" onClick={collapse}>
+          <Icon name="leftPanel" />
+        </button>
+      </div>
+      <button className="nav-action new" onClick={() => create(selected.projectId)}>
+        <Icon name="edit" />新建会话
+      </button>
+      <button className="nav-action" onClick={search}>
+        <Icon name="search" />搜索会话<kbd>{modifier} K</kbd>
+      </button>
+      <div className="projects">
+        <h2>示例项目</h2>
+        {projects.map(project => (
+          <section key={project.id} aria-label={project.name}>
+            <div className="project">
+              <Icon name="folder" />
+              <strong>{project.name}</strong>
+              <button className="icon-button" aria-label={`在 ${project.name} 新建会话`}
+                title="在此项目新建会话" onClick={() => create(project.id)}>
+                <Icon name="add" size={17} />
+              </button>
+            </div>
+            {sessions.filter(item => item.projectId === project.id).map(item => (
+              <button className="session" key={item.id} title={item.title}
+                aria-current={item.id === selected.id ? "page" : undefined} onClick={() => select(item.id)}>
+                <span className="truncate">{sessionLabel(item)}</span>
+                {item.id === playing ? <small>模拟中</small> : item.draft && <small>草稿</small>}
+              </button>
+            ))}
+          </section>
+        ))}
+      </div>
+      <button className="nav-action settings" onClick={settings}><Icon name="settings" />设置</button>
+    </nav>
+  );
+}
+
+export function Search({ projects, sessions, select }: SessionsProps) {
+  const [query, setQuery] = useState("");
+  const matches = filterSessions(sessions, query);
+  return (
+    <>
+      <label className="search">
+        <Icon name="search" />
+        <input aria-label="搜索会话" placeholder="搜索标题、消息或草稿" value={query}
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (isSubmitKey(event.nativeEvent) && matches[0]) {
+              event.preventDefault();
+              select(matches[0].id);
+            }
+          }} />
+      </label>
+      <div className="results">
+        {!matches.length && <p role="status">没有找到匹配的会话</p>}
+        {matches.map(item => (
+          <button key={item.id} onClick={() => select(item.id)}>
+            <Icon name="message" size={16} />
+            <span className="truncate">{sessionLabel(item)}</span>
+            <small>{projects.find(project => project.id === item.projectId)?.name}</small>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
