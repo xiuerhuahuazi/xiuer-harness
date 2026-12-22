@@ -184,6 +184,22 @@ fn invalid_names_are_rejected_before_file_access() {
     assert!(validate(".", false).is_err());
 }
 
+fn link_directory(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    let output = std::process::Command::new("ln")
+        .arg("-s")
+        .arg(target)
+        .arg(link)
+        .output();
+    #[cfg(windows)]
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output();
+    assert!(output.unwrap().status.success());
+}
+
 #[test]
 fn adjacent_root_links_and_aliases_never_listed_or_read() {
     let t = TestFolder::new();
@@ -192,23 +208,11 @@ fn adjacent_root_links_and_aliases_never_listed_or_read() {
     fs::create_dir(&adjacent).unwrap();
     fs::write(adjacent.join("file"), "private").unwrap();
     fs::hard_link(adjacent.join("file"), t.root.join("hard")).unwrap();
+    link_directory(&adjacent, &t.root.join("link"));
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(&adjacent, t.root.join("link")).unwrap();
         std::os::unix::fs::symlink(adjacent.join("file"), t.root.join("alias")).unwrap();
         assert!(scope.read("alias").is_err());
-    }
-    #[cfg(windows)]
-    {
-        assert!(
-            std::process::Command::new("cmd.exe")
-                .args(["/D", "/C", "mklink", "/J"])
-                .arg(t.root.join("link"))
-                .arg(&adjacent)
-                .status()
-                .unwrap()
-                .success()
-        );
     }
     assert!(list(&scope, ".").is_empty());
     for path in ["hard", "link/file", "../project2/file", "hard:other"] {
@@ -216,6 +220,38 @@ fn adjacent_root_links_and_aliases_never_listed_or_read() {
     }
     assert!(scope.list("link", &AtomicBool::new(false)).is_err());
     assert!(selection(&t.root.join("link"), &t.private).is_err());
+}
+
+#[test]
+fn a11_a12_a_link_to_the_original_directory_cannot_reuse_a_preview() {
+    let t = TestFolder::new();
+    let scope = t.scope();
+    let docs = t.root.join("docs");
+    let adjacent = t.base.join("project2");
+    let path = "docs/file";
+    fs::create_dir(&docs).unwrap();
+    fs::write(t.root.join(path), "original").unwrap();
+    let token = scope.read(path).unwrap().read_token;
+    let patch = scope.propose(path, &token, "original", "changed").unwrap();
+    let operation = "0123456789abcdef0123456789abcdef";
+
+    // Even the parent and file identities match. The route back now crosses a link.
+    fs::rename(&docs, &adjacent).unwrap();
+    link_directory(&adjacent, &docs);
+    assert_eq!(fs::read_to_string(t.root.join(path)).unwrap(), "original");
+    assert!(list(&scope, ".").is_empty());
+    assert!(scope.list("docs", &AtomicBool::new(false)).is_err());
+    assert!(scope.read(path).is_err());
+    assert!(scope.propose(path, &token, "original", "changed").is_err());
+    assert_eq!(
+        scope.commit(&patch, operation, |_| panic!("staged")),
+        Err(Error::Conflict)
+    );
+    assert_eq!(fs::read_dir(&adjacent).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(adjacent.join("file")).unwrap(),
+        "original"
+    );
 }
 
 #[test]

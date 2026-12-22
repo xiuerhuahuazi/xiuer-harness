@@ -35,8 +35,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a22_system_reader_is_read_only_and_never_truncates_configuration() {
-        let _ = system(); // Native read, no output of machine-specific settings.
+    fn a22_application_override_leaves_the_native_route_unchanged() {
+        let original = system();
+        let book = xiuer_harness::sessions::Sessions::default().with_system_proxy(system);
+        let report = || serde_json::to_value(book.diagnostics(None).unwrap()).unwrap();
+        let before = report();
+        book.set_proxy(Some("127.0.0.1:8181")).unwrap();
+        assert_eq!(report()["onlineSource"], "application");
+        // Compare in memory. Never print the host's proxy address, even on failure.
+        assert!(system() == original);
+        book.set_proxy(None).unwrap();
+        assert!(system() == original);
+        assert!(report() == before);
+    }
+
+    #[test]
+    fn a22_system_reader_never_truncates_configuration() {
         let windows: Vec<u16> = "http=unused:1000;https=localhost:9000\0"
             .encode_utf16()
             .collect();

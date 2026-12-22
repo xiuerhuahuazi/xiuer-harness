@@ -52,29 +52,35 @@ test("A07 real Pi subscriptions ignore project/global resources and send only th
     bodies.push(String(init.body));
     return fixtureResponse();
   });
-  const worker = await openProvider(options);
-  t.after(() => worker.dispose());
-  assert.equal(worker.ready.sdkVersion, "1.10.0");
-  assert.deepEqual(worker.ready.activeTools.sort(), ["workspace_list", "workspace_read"]);
-  assert.equal(bodies.length, 0);
-  for (const text of ["/probe", "!probe"]) {
-    const events: string[] = [];
-    const result = await worker.run(text, signal, (kind, body) => events.push(kind + JSON.stringify(body)));
-    assert.deepEqual(result, { outcome: "completed" });
-    assert.equal(events.length, 3);
-    assert.ok(events[0]?.startsWith("text.delta") && events[1]?.startsWith("text.delta"));
-    assert.match(events[2]!, /^message\.final.*这是 Pi SDK 离线模拟回复。/);
-    assert.ok(!events.join().includes(key));
-    const body = JSON.parse(bodies.at(-1)!);
-    assert.equal(body.model, model);
-    assert.equal(body.store, false);
-    assert.equal(body.stream, true);
-    assert.ok(JSON.stringify(body.input).includes(text));
-    assert.deepEqual(body.tools.map((tool: {name: string}) => tool.name).sort(), ["workspace_list", "workspace_read"]);
+  for (const confirm of [false, true]) {
+    const expected = confirm
+      ? ["workspace_list", "workspace_patch", "workspace_read"]
+      : ["workspace_list", "workspace_read"];
+    bodies.length = 0;
+    const worker = await openProvider({ ...options, confirm });
+    t.after(() => worker.dispose());
+    assert.equal(worker.ready.sdkVersion, "1.10.0");
+    assert.deepEqual(worker.ready.activeTools.sort(), expected);
+    assert.equal(bodies.length, 0);
+    for (const text of ["normal", "/probe", "!probe"]) {
+      const events: string[] = [];
+      const result = await worker.run(text, signal, (kind, body) => events.push(kind + JSON.stringify(body)));
+      assert.deepEqual(result, { outcome: "completed" });
+      assert.equal(events.length, 3);
+      assert.ok(events[0]?.startsWith("text.delta") && events[1]?.startsWith("text.delta"));
+      assert.match(events[2]!, /^message\.final.*这是 Pi SDK 离线模拟回复。/);
+      assert.ok(!events.join().includes(key));
+      const body = JSON.parse(bodies.at(-1)!);
+      assert.equal(body.model, model);
+      assert.equal(body.store, false);
+      assert.equal(body.stream, true);
+      assert.ok(JSON.stringify(body.input).includes(text));
+      assert.deepEqual(body.tools.map((tool: {name: string}) => tool.name).sort(), expected);
+    }
+    assert.equal(bodies.length, 3);
+    assert.ok(bodies[2]!.includes("/probe"));
+    assert.doesNotMatch(bodies.join(), /UNTRUSTED_CONTENT|xiuer-sdk-|synthetic-test-only/);
   }
-  assert.equal(bodies.length, 2);
-  assert.ok(bodies[1]!.includes("/probe"));
-  assert.doesNotMatch(bodies.join(), /UNTRUSTED_CONTENT|xiuer-sdk-|synthetic-test-only/);
   assert.equal(existsSync(marker), false);
   assert.deepEqual(readdirSync(root, { recursive: true }).sort(), files);
 });
