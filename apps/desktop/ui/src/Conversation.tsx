@@ -1,0 +1,110 @@
+import { useEffect, useRef } from "react";
+import { Icon } from "./Icon";
+import { draftError, isSubmitKey, type Workbench } from "./workbench";
+
+type ConversationProps = Pick<Workbench, "session" | "suggestions" | "playing" | "edit" | "submit" | "stop"> & {
+  resume: () => void;
+  details: () => void;
+};
+
+export function Conversation({
+  session, suggestions, playing, edit, submit, stop, resume, details,
+}: ConversationProps) {
+  const { messages, draft } = session;
+  const field = useRef<HTMLTextAreaElement>(null);
+  const timeline = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const empty = messages.length === 0;
+  const error = draftError(draft);
+  const active = playing === session.id;
+
+  useEffect(() => {
+    const el = timeline.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  function send() {
+    if (error || playing) return;
+    follow.current = true;
+    submit();
+    field.current?.focus();
+  }
+
+  return (
+    <div className={empty ? "conversation empty" : "conversation"}>
+      {empty ? (
+        <div className="welcome">
+          <img src="/flight.svg" alt="" width="232" height="112" />
+          <h1>今天想做点什么？</h1>
+        </div>
+      ) : (
+        <div ref={timeline} className="timeline" role="log" aria-label="消息记录"
+          onScroll={event => {
+            const el = event.currentTarget;
+            follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 60;
+          }}>
+          <div className="column">
+            {messages.map((message, index) => (
+              <article key={index} className={message.role}>
+                {message.role === "assistant" && (
+                  <div className="speaker">
+                    <img src="/mark.svg" alt="" width="23" height="23" />Xiuer
+                    <span>{message.stopped ? "模拟已停止" : "模拟回复"}</span>
+                  </div>
+                )}
+                {message.text && <p>{message.text}</p>}
+              </article>
+            ))}
+            {active && <p className="progress" role="status">正在模拟回复…</p>}
+          </div>
+        </div>
+      )}
+      <div className="column input-area">
+        {playing && !active && (
+          <button className="resume" onClick={resume}>返回正在模拟的会话<Icon name="right" size={14} /></button>
+        )}
+        <div className="composer">
+          <textarea ref={field} aria-label="任务内容"
+            placeholder={empty ? "描述你的任务，或试试下面的建议…" : "继续输入任务…"}
+            rows={empty ? 3 : 2} value={draft} spellCheck={false}
+            onChange={event => edit(event.target.value)}
+            onKeyDown={event => {
+              if (isSubmitKey(event.nativeEvent)) {
+                event.preventDefault();
+                send();
+              }
+            }} />
+          <div className="toolbar">
+            <button className="mode" onClick={details} title="查看会话详情">
+              <Icon name="layers" size={17} />离线模拟
+            </button>
+            <span className="mode"><Icon name="shield" size={16} />只读</span>
+            {active ? (
+              <button className="send" onClick={stop} title="停止模拟" aria-label="停止模拟">
+                <Icon name="stop" size={19} />
+              </button>
+            ) : (
+              <button className="send" disabled={!!error || !!playing} onClick={send}
+                title={playing ? "其他会话正在模拟" : error || "发送"} aria-label="发送">
+                <Icon name="up" size={21} />
+              </button>
+            )}
+          </div>
+        </div>
+        {draft && error && <p className="error" role="alert">{error}</p>}
+        {empty && (
+          <div className="suggestions" aria-label="建议任务">
+            {suggestions.map(item => (
+              <button key={item.label} onClick={() => {
+                edit(draft ? draft + "\n" + item.prompt : item.prompt);
+                field.current?.focus();
+              }}>
+                <Icon name={item.icon} size={17} />{item.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
