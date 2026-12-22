@@ -109,9 +109,9 @@ fn main() {
         .build(tauri::generate_context!())
         .unwrap();
     let status = app.run_return(handle_event);
-    fs::remove_dir_all(data).unwrap();
+    remove_fixture(&data).unwrap();
     if read || ordinary {
-        fs::remove_dir_all(project).unwrap();
+        remove_fixture(&project).unwrap();
     }
     assert_eq!(status, 0);
     if ordinary {
@@ -147,6 +147,26 @@ fn main() {
     println!(
         "PASS  Native workbench, real IPC and adapter, refresh, cancellation, Pi SDK, model switch, consent gate and offline history recovery."
     );
+}
+
+// Windows can still report a sharing violation just after the WebView exits.
+// Retry only teardown of our own fixture. Persistent locks must fail the test.
+#[cfg(debug_assertions)]
+fn remove_fixture(path: &std::path::Path) -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Err(error)
+                if cfg!(windows)
+                    && error.raw_os_error() == Some(32)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            result => return result,
+        }
+    }
 }
 
 #[cfg(debug_assertions)]

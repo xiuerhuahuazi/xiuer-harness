@@ -153,10 +153,21 @@ try {
         (Get-FileHash -LiteralPath $history.FullName).Hash -ne $treeHash) { throw 'Project or history changed' }
     Write-Output 'PASS  A26 isolated Chinese path, install, v1 upgrade, offline SDK history and uninstall'
 } finally {
-    if ($IsWindows -and (Test-Path "$install/unins000.exe")) {
-        Invoke-XiuerSetup "$install/unins000.exe" ''
+    try {
+        if ($IsWindows -and (Test-Path "$install/unins000.exe")) {
+            Invoke-XiuerSetup "$install/unins000.exe" ''
+        }
+    } finally {
+        Pop-Location
+        foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key, $old[$key]) }
     }
-    Pop-Location
-    foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key, $old[$key]) }
-    Remove-Item -LiteralPath $root -Force -Recurse
+    $deadline = [DateTime]::UtcNow.AddSeconds(3)
+    while (Test-Path -LiteralPath $root) {
+        try {
+            Remove-Item -LiteralPath $root -Force -Recurse
+        } catch [System.IO.IOException] {
+            if (!$IsWindows -or ($_.Exception.HResult -band 0xffff) -ne 32 -or [DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Milliseconds 50
+        }
+    }
 }
