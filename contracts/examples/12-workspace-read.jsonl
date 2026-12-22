@@ -1,0 +1,15 @@
+{"v":1,"epoch":"e12","seq":1,"from":"rust","sessionId":"s12","kind":"session.open","body":{"intent":"new","mode":"read","provider":"ollama","model":"qwen3-8b:latest"}}
+{"v":1,"epoch":"e12","seq":1,"from":"pi","sessionId":"s12","kind":"session.ready","body":{"sdkVersion":"1.10.0","piSessionId":"pi12","provider":"ollama","model":"qwen3-8b:latest","activeTools":["workspace_list","workspace_read"],"historyTruncated":false}}
+{"v":1,"epoch":"e12","seq":2,"from":"rust","sessionId":"s12","runId":"run12","kind":"run.start","body":{"text":"请列出目录并读取说明文件。"}}
+{"v":1,"epoch":"e12","seq":2,"from":"pi","sessionId":"s12","runId":"run12","kind":"run.started","body":{}}
+{"v":1,"epoch":"e12","seq":3,"from":"pi","sessionId":"s12","runId":"run12","kind":"tool.request","body":{"toolCallId":"list","name":"workspace_list","args":{"path":"."}}}
+{"v":1,"epoch":"e12","seq":3,"from":"rust","sessionId":"s12","runId":"run12","kind":"tool.result","body":{"toolCallId":"list","name":"workspace_list","ok":true,"result":{"entries":[{"name":"note.txt","type":"file"}],"truncated":false}}}
+{"v":1,"epoch":"e12","seq":4,"from":"pi","sessionId":"s12","runId":"run12","kind":"tool.request","body":{"toolCallId":"read","name":"workspace_read","args":{"path":"note.txt"}}}
+{"v":1,"epoch":"e12","seq":5,"from":"pi","sessionId":"s12","runId":"run12","kind":"tool.request","body":{"toolCallId":"blocked","name":"workspace_read","args":{"path":".env"}}}
+{"v":1,"epoch":"e12","seq":4,"from":"rust","sessionId":"s12","runId":"run12","kind":"tool.result","body":{"toolCallId":"blocked","name":"workspace_read","ok":false,"error":{"code":"DENIED","message":"工作区请求未完成"}}}
+{"v":1,"epoch":"e12","seq":5,"from":"rust","sessionId":"s12","runId":"run12","kind":"tool.result","body":{"toolCallId":"read","name":"workspace_read","ok":true,"result":{"text":"abc","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","readToken":"read12"}}}
+{"v":1,"epoch":"e12","seq":6,"from":"pi","sessionId":"s12","runId":"run12","kind":"text.delta","body":{"messageId":"m12","delta":"本机示例回复"}}
+{"v":1,"epoch":"e12","seq":7,"from":"pi","sessionId":"s12","runId":"run12","kind":"message.final","body":{"messageId":"m12","text":"本机示例回复"}}
+{"v":1,"epoch":"e12","seq":8,"from":"pi","sessionId":"s12","runId":"run12","kind":"run.settled","body":{"outcome":"completed"}}
+{"v":1,"epoch":"e12","seq":6,"from":"rust","sessionId":"s12","kind":"session.close","body":{}}
+{"v":1,"epoch":"e12","seq":9,"from":"pi","sessionId":"s12","kind":"session.closed","body":{}}

@@ -73,6 +73,8 @@
         },
         "body": {
           "type": "object",
+          "if": { "properties": { "provider": { "const": "ollama" } } },
+          "then": { "properties": { "model": { "const": "qwen3-8b:latest" } } },
           "properties": {
             "intent": {
               "type": "string",
@@ -92,7 +94,8 @@
               "type": "string",
               "enum": [
                 "mock",
-                "openai"
+                "openai",
+                "ollama"
               ]
             },
             "model": {
@@ -159,6 +162,8 @@
         },
         "body": {
           "type": "object",
+          "if": { "properties": { "provider": { "const": "ollama" } } },
+          "then": { "properties": { "model": { "const": "qwen3-8b:latest" } } },
           "properties": {
             "sdkVersion": {
               "type": "string",
@@ -172,7 +177,8 @@
               "type": "string",
               "enum": [
                 "mock",
-                "openai"
+                "openai",
+                "ollama"
               ]
             },
             "model": {
@@ -507,6 +513,7 @@
             "AUTH_REQUIRED",
             "MODEL_UNAVAILABLE",
             "PROXY_ERROR",
+            "PROXY_AUTH_REQUIRED",
             "NETWORK",
             "PROVIDER_ERROR",
             "CONFIG_ERROR",
@@ -519,6 +526,9 @@
             "INVALID_PATH",
             "NOT_TEXT",
             "TOO_LARGE",
+            "EMPTY_TEXT",
+            "MIXED_EOL",
+            "STALE_READ",
             "NO_MATCH",
             "AMBIGUOUS_MATCH",
             "NO_CHANGE",
@@ -670,7 +680,7 @@
                 },
                 "oldText": {
                   "type": "string",
-                  "minLength": 1,
+                  "minLength": 0,
                   "maxLength": 131072
                 },
                 "newText": {
