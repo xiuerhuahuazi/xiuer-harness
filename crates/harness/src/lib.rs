@@ -1,6 +1,20 @@
 //! Engine-independent workspace permissions. New sessions always start read-only.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+mod approval;
+pub use approval::{Approval, FileResult};
+mod protocol;
+pub mod provider;
+mod runtime;
+pub mod sessions;
+mod tools;
+mod transport;
+pub use xiuer_workspace::selection;
+mod wire;
+
+pub use runtime::{Event, Fault, Outcome, Run, Runtime};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum AccessMode {
     #[default]
     Read,
