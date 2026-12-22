@@ -71,13 +71,18 @@ try {
         # Only the disposable runner launches the production binary against its OS profile.
         $desktop = Start-Process -FilePath "$install/xiuer-desktop.exe" -PassThru
         try {
-            for ($i=0; $i -lt 150 -and !$desktop.HasExited -and !$desktop.MainWindowHandle; $i++) {
+            # In PowerShell even [IntPtr]::Zero evaluates to true.
+            $deadline = [DateTime]::UtcNow.AddSeconds(20)
+            do {
                 Start-Sleep -Milliseconds 100
                 $desktop.Refresh()
-            }
-            if (!$desktop.MainWindowHandle -or !$desktop.CloseMainWindow() -or !$desktop.WaitForExit(15000) -or $desktop.ExitCode) {
-                throw 'Installed desktop failed to show and close its window'
-            }
+                if ($desktop.HasExited) { throw "Desktop exited before showing a window, code $($desktop.ExitCode)" }
+                if ([DateTime]::UtcNow -ge $deadline) { throw 'Timed out waiting for the installed main window' }
+            } until ($desktop.MainWindowHandle -ne [IntPtr]::Zero -and $desktop.MainWindowTitle -eq 'xiuer-harness')
+            if (!$desktop.WaitForInputIdle(15000)) { throw 'Installed main window did not become idle' }
+            if (!$desktop.CloseMainWindow()) { throw 'Installed main window did not accept close' }
+            if (!$desktop.WaitForExit(15000)) { throw 'Timed out closing installed desktop' }
+            if ($desktop.ExitCode -ne 0) { throw "Installed desktop returned $($desktop.ExitCode)" }
             Write-Output 'PASS  A26 installed Windows desktop opened and closed'
         } finally {
             if (!$desktop.HasExited) { $desktop.Kill() }
