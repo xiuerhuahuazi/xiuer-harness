@@ -445,12 +445,18 @@ export class LocalClient {
     this.error = undefined;
     this.emit();
     try {
+      if (practice) {
+        if (this.defaultModel.provider === "openai") {
+          this.error = "请使用本机模型或模拟模型进行审批练习。";
+          return;
+        }
+        selection = this.defaultModel.provider === "mock"
+          ? { provider: "mock", model: "sdk-fixture" } : this.defaultModel;
+      }
       if (!workspaceId) {
         const picked = practice ? await this.api.practice() : await this.api.pick(temporary);
         if (!picked) return;
         workspaceId = picked.workspaceId;
-        if (practice) selection = this.defaultModel.provider === "mock"
-          ? { provider: "mock", model: "sdk-fixture" } : { provider: "ollama", model: "qwen3-8b:latest" };
         this.projects = [project(picked), ...this.projects.filter(p => p.id !== workspaceId)];
         const existing = this.state.sessions.find(s => s.projectId === workspaceId);
         if (existing) {

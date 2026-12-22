@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPanel } from "../src/ApprovalPanel";
 import { ToolCards } from "../src/ToolCards";
 import { App } from "../src/App";
+import { Details } from "../src/Panels";
 import { ConnectionStatus } from "../src/NetworkSettings";
 import { advance, LocalClient, type Change, type Snapshot, type nativeBridge } from "../src/local";
 import type { RunState } from "../src/workbench";
@@ -64,6 +65,56 @@ test("native entry is empty until Rust returns a workspace and cancellation pres
   await client.open();
   assert.equal(client.snapshot().session.draft, "保留草稿");
   assert.equal(client.snapshot().sessions.length, 1);
+});
+
+test("the empty desktop never presents a build default as a selected or connected model", async () => {
+  for (const model of [defaultModel, { provider: "ollama", model: "device-local:test" } as const, online]) {
+    const client = new LocalClient(bridge({
+      async list() { return { projects: [], sessionIds: [], activeSessionId: null, available: true, defaultModel: model, grants: [] }; },
+    }));
+    await client.restore();
+    const state = client.snapshot();
+    assert.equal(state.session.selection, undefined);
+    for (const platform of ["Win32", "MacIntel"]) {
+      const home = renderToStaticMarkup(<App platform={platform} workbench={state} />);
+      assert.match(home, /未选择模型.*打开项目后/);
+      assert.doesNotMatch(home, /模拟|Qwen|Ollama|OpenAI|已连接|<i>/);
+    }
+    const details = renderToStaticMarkup(<Details local session={state.session} project="尚未选择" close={() => {}} />);
+    assert.match(details, /未选择模型.*未开始/);
+    assert.doesNotMatch(details, /模拟|已连接|等待发送/);
+  }
+});
+
+test("a session displays its returned model without assuming it is installed on this device", async () => {
+  const selection = { provider: "ollama", model: "device-local:test" } as const;
+  const client = new LocalClient(bridge({
+    async list() { return { projects: [], sessionIds: [], activeSessionId: null, available: true, defaultModel: selection, grants: [] }; },
+    async practice() { return { ...project, practice: true }; },
+    async open(_, selected) { return { ...blank, ...selected }; },
+  }));
+  await client.restore();
+  await client.open(undefined, false, undefined, true);
+  const state = client.snapshot();
+  assert.deepEqual(state.session.selection, selection);
+  const home = renderToStaticMarkup(<App platform="Win32" workbench={state} />);
+  const details = renderToStaticMarkup(<Details local session={state.session} project={project.name} close={() => {}} />);
+  assert.match(home, /已选 Ollama.*device-local:test/);
+  assert.match(details, /device-local:test.*测试连接/);
+  assert.doesNotMatch(home + details, /Qwen|已连接|通过本机 Ollama 运行|<i>/);
+});
+
+test("a cloud default cannot silently become the practice model", async () => {
+  let picks = 0;
+  const client = new LocalClient(bridge({
+    async list() { return { projects: [], sessionIds: [], activeSessionId: null, available: true, defaultModel: online, grants: [] }; },
+    async practice() { picks++; return { ...project, practice: true }; },
+  }));
+  await client.restore();
+  await client.open(undefined, false, undefined, true);
+  assert.equal(picks, 0);
+  assert.equal(client.snapshot().session.selection, undefined);
+  assert.match(client.snapshot().local!.error!, /本机模型或模拟模型/);
 });
 
 test("retry is progress, duplicate revisions are ignored and a final replaces its partial message", () => {
@@ -291,12 +342,13 @@ test("A06 Qwen has its own session, visible local state and no cloud credential 
   assert.equal(client.snapshot().session.messages.length, 0);
   assert.equal(sent.length, 0);
   const app = () => renderToStaticMarkup(<App platform="MacIntel" workbench={client.snapshot()} />);
-  assert.match(app(), /本机 Qwen3 8B.*填入测试消息.*本机 Ollama/);
+  assert.ok(app().includes(`本机 ${qwen.model}`));
+  assert.match(app(), /已选 Ollama.*填入测试消息.*本机 Ollama/);
   assert.doesNotMatch(app(), /设置密钥与发送授权|尚未允许向 OpenAI|模拟回复|模拟重试/);
   client.snapshot().edit("test local");
   await client.submit(client.snapshot().session);
   assert.deepEqual(sent, ["local test local"]);
-  assert.match(app(), /正在等待本机 Qwen 回复.*停止任务/);
+  assert.match(app(), /正在等待本机 Ollama 回复.*停止任务/);
   client.snapshot().select("a");
   assert.equal(client.snapshot().session.draft, "保留原草稿");
   assert.equal(client.snapshot().session.messages.length, 2);
@@ -473,14 +525,28 @@ test("A26 Release can read a demo transcript and start a blank Qwen session with
   await client.restore();
   const view = renderToStaticMarkup(<App platform="Win32" workbench={client.snapshot()} />);
   assert.match(view, /完整回答.*模拟会话仅供查看/);
+  assert.match(view, /模拟历史 · 只读/);
   assert.doesNotMatch(view, /<textarea/);
   client.snapshot().edit("不转发");
   await client.submit(client.snapshot().session);
   await client.open("example");
   assert.deepEqual(opened, [qwen.model]);
+  const selected = renderToStaticMarkup(<App platform="Win32" workbench={client.snapshot()} />);
+  assert.match(selected, /已选 Ollama.*当前设备.*测试连接/);
+  assert.ok(selected.includes(qwen.model));
+  assert.doesNotMatch(selected, /已连接|模拟历史|完整回答/);
   assert.deepEqual(client.snapshot().session.messages, []);
   assert.equal(client.snapshot().session.draft, "");
   assert.equal(sends, 0);
+});
+
+test("clearing the last local session returns to the unselected home", async () => {
+  const client = new LocalClient(bridge({ async clear() { return { cleared: true }; } }));
+  await client.restore();
+  assert.equal(await client.snapshot().local!.clear(), true);
+  const home = renderToStaticMarkup(<App platform="Win32" workbench={client.snapshot()} />);
+  assert.match(home, /未选择模型.*打开项目后/);
+  assert.doesNotMatch(home, /离线模拟|本机模拟|<textarea/);
 });
 
 test("A24 stop is visible before the bridge replies and a late failure cannot change the next run", async () => {

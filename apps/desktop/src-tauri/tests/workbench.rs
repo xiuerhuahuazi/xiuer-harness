@@ -2,10 +2,6 @@
 #[cfg(debug_assertions)]
 mod native;
 
-#[cfg(not(debug_assertions))]
-fn main() {}
-
-#[cfg(debug_assertions)]
 fn main() {
     use std::{fs, sync::Mutex, thread};
     use tauri::Manager;
@@ -29,6 +25,7 @@ fn main() {
         "System Pinyin requires macOS"
     );
     assert!(!(local_qwen || pinyin) || std::env::var_os("CI").is_none());
+    assert!(cfg!(debug_assertions) || !(local_qwen || pinyin));
     assert!(
         std::env::args()
             .filter(|a| a.starts_with("--local-qwen") || a == "--system-pinyin")
@@ -45,6 +42,17 @@ fn main() {
     let project = std::env::temp_dir().join(format!("xiuer-read-{}", std::process::id()));
     let mut runtime = DesktopRuntime::open(&data, &data).unwrap();
     let mut marker = None;
+    if !cfg!(debug_assertions) {
+        // Seed the index as an earlier build would. Never enable mock sends in Release.
+        fs::create_dir(&project).unwrap();
+        let workspace = runtime.index.remember("demo", &project, "旧项目").unwrap();
+        let id = format!("{:032x}", std::process::id());
+        runtime
+            .index
+            .create(&id, &workspace, &id, "mock", "sdk-fixture")
+            .unwrap();
+        // The initial in-memory session list stays empty until the restart below.
+    }
     if read || ordinary {
         // Only the renderer and SDK call path are exercised here. Bypass the interactive
         // picker with a new, isolated project and the same Rust grant checks.
@@ -130,10 +138,14 @@ fn main() {
         .unwrap();
     let status = app.run_return(handle_event);
     remove_fixture(&data).unwrap();
-    if read || ordinary {
+    if read || ordinary || !cfg!(debug_assertions) {
         remove_fixture(&project).unwrap();
     }
     assert_eq!(status, 0);
+    if !cfg!(debug_assertions) {
+        println!("PASS  Release restored demo, local diagnostics, proxy override and reset.");
+        return;
+    }
     if dialogs {
         println!("PASS  Local Qwen native history and file review dialogs.");
         return;
@@ -175,7 +187,6 @@ fn main() {
 
 // Windows can still report a sharing violation just after the WebView exits.
 // Retry only teardown of our own fixture. Persistent locks must fail the test.
-#[cfg(debug_assertions)]
 fn remove_fixture(path: &std::path::Path) -> std::io::Result<()> {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -193,7 +204,6 @@ fn remove_fixture(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(debug_assertions)]
 fn smoke(
     window: tauri::WebviewWindow,
     data: &std::path::Path,
@@ -229,6 +239,7 @@ fn smoke(
             thread::sleep(Duration::from_millis(35));
         }
     };
+    #[cfg(debug_assertions)]
     if std::env::args().any(|arg| arg == "--local-qwen-dialogs") {
         wait("document.querySelector('.start-actions') && window.__TAURI_INTERNALS__");
         native::dialogs(&window, data, true, wait);
@@ -265,6 +276,10 @@ fn smoke(
     };
     let send = ".send[aria-label=\"发送\"]";
     let stop = ".send[aria-label=\"停止模拟\"]";
+    let qwen_selected = format!(
+        "document.querySelector('.toolbar button.mode')?.textContent.includes({})",
+        serde_json::to_string(xiuer_harness::provider::QWEN.model).unwrap()
+    );
     let practice = || {
         if !ordinary {
             click(".practice-project");
@@ -277,16 +292,12 @@ fn smoke(
             click("[data-provider=\"ollama\"]");
             wait("document.querySelector('.ollama-note')?.textContent.includes('127.0.0.1:11434')");
             click("dialog [aria-label=\"关闭\"]");
-            wait(
-                "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B')",
-            );
+            wait(&qwen_selected);
         }
         click(".access-mode");
         wait("document.querySelector('.access-mode')?.textContent.includes('逐次确认')");
         if ordinary {
-            wait(
-                "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B')",
-            );
+            wait(&qwen_selected);
             type_text(
                 "请先使用 workspace_read 读取 README.md，再调用 workspace_patch，把唯一一处 npm start 改成 npm run dev。oldText 只填 npm start，newText 只填 npm run dev。只提议这一次，等待工具返回后简短说明结果。",
             );
@@ -416,9 +427,9 @@ fn smoke(
         return;
     }
     if let Some(code) = marker {
-        wait(
-            "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && !document.querySelector('.user')",
-        );
+        wait(&format!(
+            "{qwen_selected} && !document.querySelector('.user')"
+        ));
         type_text(
             "先调用 workspace_list，path 为 . ，列出根目录。然后调用 workspace_read，读取清单里唯一的 txt 文件。只输出文件中 CHECK_CODE 等号右边的值，不要猜测。",
         );
@@ -477,12 +488,29 @@ fn smoke(
         assert_eq!(before, check());
         return;
     }
-    click(".start-actions button:last-child");
+    let archived = !cfg!(any(debug_assertions, feature = "acceptance"));
+    wait("document.querySelector('.start h1')?.textContent === '打开一个项目'");
+    wait("document.querySelector('.local')?.textContent === '未选择模型'");
+    wait("document.querySelector('footer')?.textContent.includes('打开项目后')");
+    if cfg!(debug_assertions) {
+        click(".start-actions button:last-child");
+    } else {
+        restart();
+        if archived {
+            wait(
+                "document.querySelector('.resume')?.textContent.includes('仅供查看') && !document.querySelector('textarea')",
+            );
+        }
+    }
     // A closed proxy would fail the run. A listening one also detects any attempted use.
     let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     trap.set_nonblocking(true).unwrap();
     let network = || {
-        click(".toolbar button.mode");
+        click(if archived {
+            ".resume"
+        } else {
+            ".toolbar button.mode"
+        });
         click("[data-tab=\"network\"]");
         wait("document.querySelector('.network-status')?.textContent.includes('运行中')");
     };
@@ -497,6 +525,33 @@ fn smoke(
     };
     network();
     wait("document.querySelector('[data-source=\"direct\"]')");
+    if !cfg!(debug_assertions) {
+        // Simulate a manual system route without changing the machine's settings.
+        let state = window.state::<std::sync::Mutex<Option<DesktopRuntime>>>();
+        let sessions = state.lock().unwrap().as_ref().unwrap().sessions.clone();
+        let address = trap.local_addr().unwrap().to_string();
+        sessions.with_system_proxy(move || xiuer_harness::network::Route::manual(&address, ""));
+        click(".network-settings header button");
+        wait(
+            "document.querySelector('[data-source=system]') && !document.querySelector('.run-check')",
+        );
+        apply_proxy(&trap.local_addr().unwrap().to_string());
+        wait(
+            "document.querySelector('[data-source=application]') && !document.querySelector('.network-settings [role=alert]')",
+        );
+        click("dialog [aria-label=\"关闭\"]");
+        network();
+        wait("document.querySelector('[data-source=application]')");
+        click(".reset-proxy");
+        wait(
+            "document.querySelector('[data-source=system]') && !document.querySelector('.reset-proxy') && !document.querySelector('.network-settings [role=alert]')",
+        );
+        assert_eq!(
+            trap.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        return;
+    }
     apply_proxy("user:private@host.invalid:8000");
     wait(
         "document.querySelector('.network-settings [role=alert]')?.textContent.includes('认证') && !document.querySelector('.network-settings').textContent.includes('private')",
@@ -509,9 +564,9 @@ fn smoke(
         click("[data-provider=\"ollama\"]");
         wait("document.querySelector('.ollama-note')?.textContent.includes('127.0.0.1:11434')");
         click("dialog [aria-label=\"关闭\"]");
-        wait(
-            "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && !document.querySelector('.user')",
-        );
+        wait(&format!(
+            "{qwen_selected} && !document.querySelector('.user')"
+        ));
         if std::env::args().any(|arg| arg == "--local-qwen-diagnostics") {
             type_text("SYNTHETIC_DRAFT");
             network();
@@ -548,9 +603,9 @@ fn smoke(
                 started.elapsed().as_secs_f64()
             );
             restart();
-            wait(
-                "!document.body?.dataset.beforeRestart && document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B')",
-            );
+            wait(&format!(
+                "!document.body?.dataset.beforeRestart && {qwen_selected}"
+            ));
             network();
             wait(
                 "document.querySelector('[data-source=direct]') && document.querySelector('.network-status')?.textContent.includes('尚未测试')",
@@ -602,9 +657,9 @@ fn smoke(
             started.elapsed().as_secs_f64()
         );
         restart();
-        wait(
-            "!document.body?.dataset.beforeRestart && document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B') && document.querySelectorAll('.user').length === 1 && document.querySelectorAll('.assistant').length === 1 && document.querySelector('.assistant p')?.textContent.trim() === '连接成功' && !document.querySelector('.progress')",
-        );
+        wait(&format!(
+            "!document.body?.dataset.beforeRestart && {qwen_selected} && document.querySelectorAll('.user').length === 1 && document.querySelectorAll('.assistant').length === 1 && document.querySelector('.assistant p')?.textContent.trim() === '连接成功' && !document.querySelector('.progress')",
+        ));
         network();
         wait(
             "document.querySelector('[data-source=direct]') && document.querySelector('.network-status')?.textContent.includes('尚未测试')",
@@ -620,7 +675,7 @@ fn smoke(
         std::io::ErrorKind::WouldBlock
     );
     click("dialog [aria-label=\"关闭\"]");
-    #[cfg(target_os = "macos")]
+    #[cfg(all(debug_assertions, target_os = "macos"))]
     if std::env::args().any(|arg| arg == "--system-pinyin") {
         native::pinyin(&window, wait);
     }
@@ -747,5 +802,6 @@ fn smoke(
     );
     click("dialog [aria-label=\"关闭\"]");
     practice();
+    #[cfg(debug_assertions)]
     native::dialogs(&window, data, false, wait);
 }

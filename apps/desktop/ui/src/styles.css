@@ -155,7 +155,6 @@ main {
 .breadcrumb span { white-space: nowrap; }
 .breadcrumb strong { color: var(--ink); font-weight: 550; }
 .local { margin-left: auto; flex: none; font-size: 12px; padding: 6px 8px; }
-.local i { width: 7px; height: 7px; background: #21ad84; border-radius: 50%; box-shadow: 0 0 0 3px var(--tint); }
 footer { padding: 12px 18px 18px; text-align: center; color: var(--muted); font-size: 12px; }
 .conversation { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .column { width: min(720px, calc(100% - 72px)); margin-inline: auto; }
@@ -424,7 +423,7 @@ dialog[aria-label="设置"] { width: min(476px, 92vw); }
 .details .tool-cards time { margin-left: auto; order: 2; }
 
 /* Project-scoped, one-shot review. Keep the decision bar visible while scrolling a long hunk. */
-.practice-hint { max-width: 390px; margin: 12px auto 0; font-size: 13px; line-height: 1.7; color: var(--muted); }
+.practice-hint, .model-hint { max-width: 390px; margin: 12px auto 0; font-size: 13px; line-height: 1.7; color: var(--muted); }
 .access-mode[aria-pressed="true"] { color: var(--accent); background: var(--tint); }
 .file-verified { display: flex; align-items: center; gap: 6px; margin: 0 0 15px; color: var(--accent); font-size: 13px; }
 main > .details.approval { width: clamp(365px, 32vw, 520px); }

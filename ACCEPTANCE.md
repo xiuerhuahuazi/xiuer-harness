@@ -61,11 +61,13 @@ cargo test --locked -p xiuer-desktop --test workbench -- --local-qwen-dialogs
 | A19 | 在批准前、意图后、暂存刷新后、替换后、结果落库后分别杀掉子进程。两次重开均未重放。 | [崩溃恢复](crates/store/src/crash_tests.rs) `a19_` |
 | A20 | 第三种内容、删除、同内容换身份及未知暂存触发只读复核。取消保持限制，确认只登记决定。 | 崩溃恢复及运行时 `a20_`、界面 `A20`。待复核系统弹窗中的路径、编号与两种操作 |
 | A21 | 文件锁、只读、元数据不可保留、部分写后注入空间不足、数据库只读和重复回执均未虚报写入。 | [替换](crates/workspace/src/replacement.rs)、差异、崩溃恢复及[桥接](packages/pi-worker/test/bridge.test.ts) `A21` |
-| A22 | 回环实测直连、CONNECT、拒绝、407、502、切换与恢复。失败未绕过代理。应用覆盖前、中、后对比原生路由读取结果。 | [网络](packages/pi-worker/test/network.test.ts) 和[系统读取](apps/desktop/src-tauri/src/network.rs) `A22`。待复核已设手动代理的 Windows 隔离用户 |
+| A22 | 回环实测直连、CONNECT、拒绝、407、502、切换与恢复。失败未绕过代理。应用覆盖前、中、后对比原生路由读取结果。 | [网络](packages/pi-worker/test/network.test.ts) 和[系统读取](apps/desktop/src-tauri/src/network.rs) `A22`。只读模拟历史另跑下方普通 Release 回归。待复核已设手动代理的 Windows 隔离用户 |
 | A23 | 合成密钥、正文和端点未进入诊断或审计。HTML、Markdown 和本地路径点击后未触发动作。 | 运行时及界面 `A23`、工作台 `/untrusted-message` |
 | A24 | Release 逐次启动 30 个进程，三项 P95 在本机达标，数值见下节。 | [安装验收](scripts/verify-installed.ps1) 和[可见性探针](apps/desktop/src-tauri/examples/measure.js)。待复核指定 Windows 11 基准机 |
 | A25 | 10,000 个增量与最终消息一致，连续 20 轮取消均在 5 秒内收敛，无待决审批或未回收子进程。 | [安装版压力测试](apps/desktop/src-tauri/examples/installed.rs) `stress` 和运行时挂起测试 |
 | A26 | 隔离 PATH，中文含空格路径安装与升级。v1 旧会话及失败迁移副本可恢复，卸载保留项目与历史。 | 安装验收使用同一程序构造旧版，Windows CI 另验测试安装器。待复核无 Node 和 Pi 的 Windows 11 新用户及实际候选安装器 |
+
+**空首页和只读历史回归（#33）**　运行 `./scripts/verify-desktop.ps1`。前端用不同的默认配置核对空首页及详情，选择会话后核对返回的模型标签。前端构建完成后可单独运行 `cargo test --locked --release -p xiuer-desktop --test workbench`。保持普通 Release 配置，使用临时项目和合成模拟会话索引，验证只读提示、诊断刷新、应用代理来源与恢复。回环监听不应收到连接。带 `acceptance` 的构建会开放模拟模型，无法覆盖同一只读场景。
 
 ## Mac 本机基线
 
