@@ -48,6 +48,8 @@ export function Conversation({
         <div className="welcome">
           <img src="/flight.svg" alt="" width="232" height="112" />
           <h1>{session.practice && session.workspaceAvailable && !session.historyError ? "试一次文件审批" : session.historyError ? "无法恢复会话" : session.run?.state === "interrupted" ? "上次任务已中断" : "今天想做点什么？"}</h1>
+          {ollama && !session.practice && !session.historyError && !session.run &&
+            <p className="model-hint">使用本机模型前，请在当前设备上启动 Ollama。可在「网络诊断」中测试连接。</p>}
           {session.practice && session.workspaceAvailable && <p className="practice-hint">临时目录中已准备好 README.md。{session.mode === "confirm"
             ? "发送下方示例任务，查看差异后再决定是否写入。" : "切换到「逐次确认」即可练习修改。"}</p>}
           {session.run?.reason && <p className="empty-reason">{session.run.reason}</p>}
@@ -70,7 +72,7 @@ export function Conversation({
                 {message.role === "assistant" && (
                   <div className="speaker">
                     <img src="/mark.svg" alt="" width="23" height="23" />Xiuer
-                    <span>{online ? "OpenAI" : ollama ? "本机 Qwen3 8B" : message.stopped ? "模拟已停止" : "模拟回复"}</span>
+                    <span>{online ? "OpenAI" : ollama ? modelLabel(session.selection) : message.stopped ? "模拟已停止" : "模拟回复"}</span>
                   </div>
                 )}
                 {message.text && <p>{message.text}</p>}
@@ -131,7 +133,7 @@ export function Conversation({
             }} />
           <div className="toolbar">
             <button className="mode" onClick={local ? settings : details} title={local ? "模型与授权" : "查看会话详情"}>
-              <Icon name={ollama ? "laptop" : "layers"} size={17} />{modelLabel(session.selection)}{local && <Icon name="down" size={13} />}
+              <Icon name={ollama ? "laptop" : "layers"} size={17} />{local ? modelLabel(session.selection) : "离线模拟"}{local && <Icon name="down" size={13} />}
             </button>
             {local && readable && session.selection?.model !== "fixture-v1"
               ? <button type="button" className="mode access-mode" aria-pressed={session.mode === "confirm"}

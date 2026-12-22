@@ -54,7 +54,7 @@ export function NetworkSettings({ local, session, locked }: { local: Local; sess
     diagnostics(session.id, provider && model ? { provider, model } : undefined).then(result => {
       if (current) setReport(result);
     }).catch(() => {
-      if (current) { setReport(undefined); setError("无法读取诊断，请刷新重试。"); }
+      if (current) { setReport(undefined); setNotice(""); setError("无法读取诊断，请刷新重试。"); }
     });
     return () => { current = false; };
   }, [diagnostics, session.id, session.run?.state, provider, model, refresh]);
@@ -103,7 +103,7 @@ export function NetworkSettings({ local, session, locked }: { local: Local; sess
     {report && <ConnectionStatus report={report} local={local} />}
     <p>{network?.last?.diagnostic ? "最近一次连接测试" : "本次启动后当前会话的最近请求"}。刷新只读取本机状态。</p>
     {provider && provider !== "mock" && <div className="connection-test">
-      <p>{online ? "测试会向 OpenAI 发送固定测试句，可能计费。需先授权，发送前会再次确认。" : "测试只向本机 Qwen 发送固定测试句。"}不带项目文件或会话历史。</p>
+      <p>{online ? "测试会向 OpenAI 发送固定测试句，可能计费。需先授权，发送前会再次确认。" : "测试只向本机 Ollama 发送固定测试句。"}不带项目文件或会话历史。</p>
       {testing || checking
         ? <button className="stop-check" onClick={() => void stop()}>停止测试</button>
         : <button className="run-check" onClick={() => void test()}

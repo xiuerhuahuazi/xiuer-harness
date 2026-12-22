@@ -40,6 +40,8 @@ try {
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo test --locked --workspace
+    # Only the normal Release catalog hides demo models while retaining their histories.
+    cargo test --locked --release -p xiuer-desktop --test workbench
     cargo clippy --locked --release -p xiuer-desktop --example installed --features acceptance -- -D warnings
     cargo build --locked --release -p xiuer-desktop --example installed --features acceptance
     cargo build --locked -p xiuer-desktop

@@ -6,7 +6,7 @@ import { Icon } from "./Icon";
 import { Navigation, Search } from "./Navigation";
 import { Details, Modal, Settings, type Appearance } from "./Panels";
 import { WindowControls, type DesktopWindow } from "./WindowControls";
-import type { Workbench } from "./workbench";
+import { modelLabel, type Workbench } from "./workbench";
 
 function useMedia(query: string) {
   const [matches, setMatches] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
@@ -114,8 +114,9 @@ export function App({ workbench, platform, desktopWindow }: {
             <span className="truncate" title={project?.path}>{project?.name ?? "Xiuer Harness"}</span>
             {project && <><Icon name="right" size={14} /><strong className="truncate">{session.title}</strong></>}
           </div>
-          <button className="local" title="查看本机状态" onClick={() => setDetails(!details)}>
-            <i />{online ? "OpenAI" : ollama ? "本机 Qwen" : local ? "本机模拟" : "本机预览"}
+          <button className="local" title="查看会话详情" onClick={() => setDetails(!details)}>
+            {!local ? "本机预览" : session.archivedDemo ? "模拟历史 · 只读"
+              : online ? "已选 OpenAI" : ollama ? "已选 Ollama" : modelLabel(session.selection)}
           </button>
           <button className="icon-button" aria-label="会话详情" title="会话详情"
             aria-expanded={details} onClick={() => setDetails(!details)}>
@@ -145,7 +146,9 @@ export function App({ workbench, platform, desktopWindow }: {
               local={local} edit={edit} submit={submit} stop={stop} resume={() => playing && select(playing)}
               details={() => setDetails(true)} settings={settings} />
           )}
-          <footer>{online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
+          <footer>{local && !session.selection ? "打开项目后可在设置中选择模型"
+            : session.archivedDemo ? "模拟会话仅供查看，未向模型发送内容"
+            : online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
             : local?.reviews.some(r => r.workspaceId === session.projectId) ? "该项目有待复核的文件，当前只读"
             : session.practice ? (session.mode === "confirm" ? "临时练习 · 每次修改需你确认，单轮最多写入一次" : "临时练习 · 点击「只读」可切换至逐次确认")
             : session.mode === "confirm" ? "本机 Ollama · 每次修改需单独批准，单轮最多写入一次"

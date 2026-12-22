@@ -50,9 +50,10 @@ export type Providers = {
 };
 
 export function modelLabel(selection?: Selection) {
-  if (selection?.provider === "ollama") return "本机 Qwen3 8B";
-  return selection?.provider === "openai" ? selection.model
-    : selection?.model === "sdk-fixture" ? "Pi SDK 模拟" : "离线模拟";
+  if (!selection) return "未选择模型";
+  if (selection.provider === "ollama") return `本机 ${selection.model}`;
+  if (selection.provider === "openai") return selection.model;
+  return selection.model === "sdk-fixture" ? "Pi SDK 模拟" : "离线模拟";
 }
 
 export type RunState = {
@@ -142,7 +143,7 @@ export function runLabel({ run, selection, stopPending }: Session) {
   if (run.attempt && run.state === "running") return `正在重试 · 第 ${run.attempt} 次`;
   return {
     starting: provider === "mock" ? "正在启动模拟进程…" : "正在启动 Pi SDK…",
-    running: provider === "ollama" ? "正在等待本机 Qwen 回复…" : provider === "openai" ? "正在等待 OpenAI 回复…" : "正在模拟回复…",
+    running: provider === "ollama" ? "正在等待本机 Ollama 回复…" : provider === "openai" ? "正在等待 OpenAI 回复…" : "正在模拟回复…",
     awaiting_approval: "等待你确认文件改动", committing: "正在写入并核对文件…",
     cancelling: "正在停止…",
     completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "已中断",

@@ -628,6 +628,27 @@ async fn browse(window: &WebviewWindow, request: Request) -> Result<Value, Error
     .map_err(|_| Error::Unavailable)?
 }
 
+// A stored session can be readable even when its model is absent from this build's
+// catalog. Only an explicit network check may turn the snapshot into a probe.
+fn diagnostic_probe(
+    scope: CheckScope,
+    stored: Option<Model>,
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> Result<Option<Model>, Error> {
+    if provider != stored.map(|m| m.provider) || model != stored.map(|m| m.model) {
+        return Err(Error::BadRequest);
+    }
+    if !matches!(scope, CheckScope::Network) {
+        return Ok(None);
+    }
+    let selected = stored.ok_or(Error::BadRequest)?;
+    if selected.provider == "mock" {
+        return Err(Error::Model);
+    }
+    Model::resolve(selected.provider, selected.model).map(Some)
+}
+
 async fn diagnostics(
     window: &WebviewWindow,
     session: Option<String>,
@@ -635,11 +656,6 @@ async fn diagnostics(
     model: Option<String>,
     scope: CheckScope,
 ) -> Result<Value, Error> {
-    let selected = match (provider, model) {
-        (Some(p), Some(m)) => Some(Model::resolve(&p, &m)?),
-        (None, None) if session.is_none() && matches!(scope, CheckScope::Local) => None,
-        _ => return Err(Error::BadRequest),
-    };
     let state = window.state::<Host>();
     let (sessions, available) = {
         let guard = state.lock().unwrap();
@@ -647,15 +663,10 @@ async fn diagnostics(
         (host.sessions.clone(), host.available)
     };
     let mut report = sessions.diagnostics(session.as_deref())?;
-    if report.model != selected {
-        return Err(Error::BadRequest);
-    }
-    if let CheckScope::Network = scope {
-        let selected = selected.ok_or(Error::BadRequest)?;
+    if let Some(selected) =
+        diagnostic_probe(scope, report.model, provider.as_deref(), model.as_deref())?
+    {
         let id = session.ok_or(Error::BadRequest)?;
-        if selected.provider == "mock" {
-            return Err(Error::Model);
-        }
         if selected.online() {
             let workspace = sessions.snapshot(&id)?.workspace_id;
             if !sessions.grants().contains(&workspace) {
@@ -863,6 +874,43 @@ fn confirm_exit(app: &AppHandle, state: &Host) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a22_local_diagnostics_require_the_exact_stored_selection() {
+        use CheckScope::{Local, Network};
+        let demo = provider::MOCK;
+        let p = Some(demo.provider);
+        let m = Some(demo.model);
+        assert_eq!(diagnostic_probe(Local, None, None, None).unwrap(), None);
+        assert_eq!(diagnostic_probe(Local, Some(demo), p, m).unwrap(), None);
+        for (provider, model) in [
+            (None, None),
+            (p, None),
+            (None, m),
+            (Some("other"), m),
+            (p, Some("other")),
+        ] {
+            assert!(matches!(
+                diagnostic_probe(Local, Some(demo), provider, model),
+                Err(Error::BadRequest)
+            ));
+        }
+        assert!(diagnostic_probe(Local, None, p, m).is_err());
+        assert!(diagnostic_probe(Network, None, None, None).is_err());
+        assert!(matches!(
+            diagnostic_probe(Network, Some(demo), p, m),
+            Err(Error::Model)
+        ));
+        let active = provider::QWEN;
+        assert!(diagnostic_probe(Network, Some(active), p, m).is_err());
+        let p = Some(active.provider);
+        let m = Some(active.model);
+        assert_eq!(diagnostic_probe(Local, Some(active), p, m), Ok(None));
+        assert_eq!(
+            diagnostic_probe(Network, Some(active), p, m),
+            Ok(Some(active))
+        );
+    }
 
     #[test]
     fn a23_only_the_bundled_main_page_can_navigate_or_call_the_host() {

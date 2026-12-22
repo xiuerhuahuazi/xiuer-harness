@@ -70,11 +70,13 @@ export function Details({ readable, project, session, close, stop, dragRegion, p
       <dl>
         <div><dt>工作区权限</dt><dd>{session.mode === "confirm" ? "逐次确认" : "默认只读"}</dd></div>
         <div><dt>{local ? "模型" : "引擎适配器"}</dt><dd>{local ? modelLabel(session.selection) : "未启动"}</dd></div>
-        {local && <div><dt>任务状态</dt><dd>{runLabel(session)}</dd></div>}
+        {local && <div><dt>任务状态</dt><dd>{session.selection ? runLabel(session) : "未开始"}</dd></div>}
         <div><dt>文件工具</dt><dd>{session.workspaceAvailable === false ? "目录不可用" : session.mode === "confirm" ? "读取、提议修改" : readable ? "列目录、读文本" : "未授权"}</dd></div>
       </dl>
-      <p>{online ? "已选择 OpenAI API。确认发送后，对话和读取结果可能发送至 OpenAI 并产生费用。"
-        : session.selection?.provider === "ollama" ? "当前会话通过本机 Ollama 运行。首次加载模型可能需要一些时间。"
+      <p>{local && !session.selection ? "打开项目后可在设置中选择模型。"
+        : session.archivedDemo ? "这段模拟历史仅供查看。选择其他模型会新建会话。"
+        : online ? "已选择 OpenAI API。确认发送后，对话和读取结果可能发送至 OpenAI 并产生费用。"
+        : session.selection?.provider === "ollama" ? "已选择本机 Ollama。请在当前设备上准备模型，可在「网络诊断」中测试连接。"
         : session.practice ? "练习文件保存在本机临时目录。清除本机会话不会删除练习文件，系统可能清理临时目录。"
         : local ? "模拟进程不读取项目文件，也不会连接在线模型。"
         : "当前为离线预览。项目和回复均为示例，未打开本机目录，也不会向模型发送内容。"}</p>
@@ -131,7 +133,7 @@ export function Settings({ appearance, change, modifier, workbench, project }: {
                   aria-pressed={session.selection?.model === item.model} onClick={() => local.choose(item)}>
                   <Icon name={item.provider === "ollama" ? "laptop" : item.provider === "openai" ? "layers" : "flask"} size={16} />
                   <span>{modelLabel(item)}<small>{item.provider === "openai" ? "OpenAI API"
-                    : item.provider === "ollama" ? "Ollama · " + item.model : item.model}</small></span>
+                    : item.provider === "ollama" ? "Ollama" : item.model}</small></span>
                   {item.provider === "ollama" && <small className="local-badge">无需密钥</small>}
                 </button>
               ))}
