@@ -179,6 +179,7 @@ export class LocalClient {
       readable: this.projects.some(p => p.id === view.workspaceId && p.readable),
       mode: view.mode, practice: this.projects.some(p => p.id === view.workspaceId && p.practice),
       pendingApproval: view.pendingApproval, fileOutcome: view.fileOutcome,
+      archivedDemo: view.provider === "mock" && this.defaultModel?.provider !== "mock",
       historyTruncated: view.historyTruncated, historyError: view.historyError,
       workspaceAvailable: view.workspaceAvailable, updatedAt: view.updatedAt,
       messages: view.messages, tools: view.tools, run: view.run, draft: this.drafts.get(view.sessionId) ?? "",
@@ -357,7 +358,7 @@ export class LocalClient {
       this.grants = index.grants;
       this.defaultModel = index.defaultModel;
       this.available = index.available;
-      if (!this.available) this.error = "此构建缺少运行时。请打开本机演示版，或在源码目录运行 npm run desktop。";
+      if (!this.available) this.error = "应用运行时不完整。请退出并重新安装完整应用，保留本机历史目录。";
       this.projects = index.projects.map(project);
       const chosen = typeof history === "undefined" ? undefined : history.state?.session;
       this.selected = index.sessionIds.includes(chosen) ? chosen : index.activeSessionId ?? index.sessionIds[0] ?? "";
@@ -448,7 +449,7 @@ export class LocalClient {
         }
       }
       const current = this.state.session;
-      const sameProject = current.projectId === workspaceId ? current.selection : undefined;
+      const sameProject = current.projectId === workspaceId && !current.archivedDemo ? current.selection : undefined;
       const view = await this.api.open(workspaceId, selection ?? sameProject ?? this.defaultModel);
       await this.connect(view.sessionId, view);
       await this.select(view.sessionId);
@@ -459,7 +460,7 @@ export class LocalClient {
   async submit(session: Session) {
     const { id, draft } = session;
     if (!id || !this.available || this.loading || this.updating || this.sending || this.state.playing || draftError(draft)) return;
-    if (session.historyError || session.workspaceAvailable === false) return;
+    if (session.archivedDemo || session.historyError || session.workspaceAvailable === false) return;
     if (session.selection?.provider === "openai" && !this.grants.includes(session.projectId)) return;
     this.sending = true;
     this.error = undefined;

@@ -26,7 +26,7 @@ jobs:
           - check: macOS CI
             runner: macos-latest
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,3 +49,10 @@ jobs:
       - name: Install locked dependencies, test and build desktop
         shell: pwsh
         run: ./scripts/verify-desktop.ps1
+      - name: Keep sanitized Release measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-metrics-${{ matrix.runner }}-${{ github.sha }}
+          path: target/release/bundle/acceptance/A24.json
+          retention-days: 14
+          if-no-files-found: error

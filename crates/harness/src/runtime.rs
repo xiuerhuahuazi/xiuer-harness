@@ -648,10 +648,18 @@ impl Driver {
 
     fn receive(&mut self, frame: Incoming) -> Result<(), Fault> {
         let w = self.worker.as_mut().unwrap();
+        #[cfg(feature = "acceptance")]
+        let received = Instant::now();
         match w.bridge.accept(frame?, &self.retired)? {
             Effect::Ignore => (),
             Effect::Ready => self.submit()?,
-            Effect::Progress(event) => self.progress(event)?,
+            Effect::Progress(event) => {
+                #[cfg(feature = "acceptance")]
+                if matches!(event, Event::Delta { .. }) {
+                    let _ = crate::acceptance::FIRST_DELTA.set(received);
+                }
+                self.progress(event)?;
+            }
             Effect::Tool(body) => {
                 let job = self.job.as_mut().ok_or(Fault::Protocol)?;
                 let (tool, receipt) = job.tools.request(&job.id, body)?;

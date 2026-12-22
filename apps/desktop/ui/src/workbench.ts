@@ -78,6 +78,7 @@ export type Session = {
   readable?: boolean;
   pendingApproval?: Approval | null;
   fileOutcome?: FileOutcome | null;
+  archivedDemo?: boolean;
   historyTruncated?: boolean;
   historyError?: boolean;
   workspaceAvailable?: boolean;

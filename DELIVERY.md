@@ -1,6 +1,6 @@
 # xiuer-harness · 开发顺序与验收记录
 
-**当前进度**　[T09](https://github.com/xiuerhuahuazi/xiuer-harness/issues/23) 加入[代理诊断与访问范围验证](#t09-代理诊断与访问范围验收)。默认只读，用户可在受支持的本机项目逐次审批。Windows 和 macOS 独立保存，默认离线。[本机 Qwen](#本机-qwen-验收) 和[在线提供商](#t04-提供商验收)的真实复测分别授权。
+**当前进度**　[T10](https://github.com/xiuerhuahuazi/xiuer-harness/issues/25) 加入[随包运行时、安装和性能验收](#t10-安装升级与性能验收)。默认只读，用户可在受支持的本机项目逐次审批。Windows 和 macOS 独立保存，默认离线。[本机 Qwen](#本机-qwen-验收) 和[在线提供商](#t04-提供商验收)的真实复测分别授权。
 
 ## T01 交付时的基线
 
@@ -169,6 +169,18 @@ cargo test --locked --workspace
 5. 手工验收 Windows 系统设置时使用已配置手动 HTTP 代理的隔离用户环境，检查「网络诊断」中的来源。比较测试前后系统设置，确认应用未写回。真实在线推理须另行授权，未授权时仅运行上述合成测试。
 
 回退前停止运行和连接测试，退出应用清除临时代理。用回退 PR 一并恢复 #22 的桌面、适配器、契约和依赖锁文件。SQLite 无迁移，旧构建不识别新增的代理错误码，会以通用错误展示。回退不会更改系统代理、撤销已发出的请求或删除原会话。
+
+## T10 安装升级与性能验收
+
+[Issue #25](https://github.com/xiuerhuahuazi/xiuer-harness/issues/25) 对应 R01、R07、R09、R12。执行 `./scripts/check.ps1` 和 `./scripts/verify-desktop.ps1`。Windows 构建工具包括 Inno Setup 6.7。应用和验收程序各自构建，只有后者启用 `acceptance`。验收程序不启用系统凭据，CI 不访问模型。构建用 [生产依赖脚本](scripts/stage-runtime.mjs)离线重装锁定的适配器工作区，移除开发用链接、类型声明、源映射和其他平台的本机模块，保留许可证。应用位置见[使用说明](README.md#使用本机候选包)。
+
+1. A24 由[原生验收程序](apps/desktop/src-tauri/examples/installed.rs)以 Release 配置运行相同的工作台、IPC、Rust 监督器和安装目录内的确定性模拟提供商。每次新进程、空应用数据，系统文件缓存保留。创建进程前到可用的项目按钮、Rust 收到首个增量到界面出现文字、点击停止到「正在停止」各测 30 次。[界面探针](apps/desktop/src-tauri/examples/measure.js)用连续两帧确认可见，首段计时包含 WebView 回传。模拟器延后 300 毫秒才结束，以便单独测量停止反馈。按数值升序取第 29 个值。原始毫秒值、环境、构建号和 P95 存在 `target/release/bundle/acceptance/A24.json`，CI 保留 14 天。
+2. A25 在随包 Node 上逐条拼接 10,000 个增量并核对最终消息。紧接着跑 20 个持久会话任务，每次等到运行中再停止，检查终态、用时、待决审批和关闭后的子进程回收计数。另用[故障进程](apps/desktop/src-tauri/tests/local_runtime.rs)验证超时、阻塞及中断。
+3. A26 通过[独立验收脚本](scripts/verify-installed.ps1)清空开发工具路径，在中文含空格的临时目录安装。Windows 使用独立卸载标识的 0.0.9 与当前版本测试安装器，macOS 替换应用副本。两次使用同一候选程序，用真实 SDK 离线会话和 T09 的 v1 表结构构造旧数据。检查随包文件摘要、升级前后历史和项目内容。对副本制造迁移冲突，从失败备份恢复后读取同一会话。再卸载，检查项目和历史仍在。缺少运行时的反例必须拒绝启动任务。Windows 托管 CI 另开关实际安装的桌面窗口。
+4. 正式基准使用无 Node 和 Pi 的 Windows 11 x64 干净测试用户、4 核、16 GB、SSD、WebView2 和 PowerShell 7.5 以上。复制 Windows 构建的完整 `target/release/bundle/acceptance` 目录，在交互桌面进入该目录执行 `./verify-installed.ps1 -RequireTargets`，记录硬盘、系统版本及结果文件。另在全新用户中用实际候选安装器核对开始菜单、重启旧会话和卸载。托管机的隔离 PATH 及模拟旧版升级不能证明已完成这两项实机验收。
+5. 仅在单独授权的本机执行 `./target/release/bundle/acceptance/verify-installed.ps1 -LocalQwen`。仅向本机 Ollama 的固定 Qwen 标签发送一次「请只回复『连接成功』。」测试，使用合成项目、无读取权，不装入既有会话。检查完成和重启后历史，只记录耗时。首版发布前仍需在指定环境复核 A01–A26，在线账户另行授权。
+
+**回退与恢复**　先退出所有版本，另存完整 `history`，保留索引、日志和 Pi 树的对应关系。升级失败时先排除空间或权限问题，在副本上检查原库和 `pre-v2.sqlite3` 的完整性及版本。原库正常时优先保留原库，移出遗留升级副本及同名前缀的 SQLite 日志后再启动。确需还原时只在停机的历史副本中用已验证的 v1 备份替换索引，隔离原索引及其 WAL、SHM 和 journal，核对同套会话树再启动。回退 PR 同步恢复桌面、运行时和存储代码，旧程序使用升级前完整备份。成功升级后新增的会话要保留在 v2 目录。回退代码不会复原用户项目。
 
 ## 任务拆分
 

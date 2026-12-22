@@ -67,16 +67,32 @@ impl DesktopRuntime {
         let (node, root) = installation(resources);
         let mock = root.join("packages/pi-worker/dist/mock.js");
         let sdk = root.join("packages/pi-worker/dist/sdk.js");
-        let available =
-            node.is_file() && sdk.is_file() && (!cfg!(debug_assertions) || mock.is_file());
+        let available = node.is_file()
+            && sdk.is_file()
+            && mock.is_file()
+            && (cfg!(debug_assertions)
+                || [
+                    "runtime.mjs",
+                    "manifest.json",
+                    "contracts/bridge.v1.schema.json",
+                    "node_modules/@earendil-works/pi-coding-agent/package.json",
+                ]
+                .iter()
+                .all(|file| root.join(file).is_file()));
         let harness = Runtime::with_adapter(data.join("pi-home"), move |model| {
+            if !available {
+                return Err(io::ErrorKind::NotFound.into());
+            }
             let mut command = Command::new(&node);
-            let entry = if model == xiuer_harness::provider::MOCK {
-                &mock
+            command.current_dir(&root).arg("--no-global-search-paths");
+            let fixture = model == xiuer_harness::provider::MOCK;
+            if cfg!(debug_assertions) {
+                command.arg(if fixture { &mock } else { &sdk });
             } else {
-                &sdk
-            };
-            command.current_dir(&root).arg(entry);
+                command
+                    .arg(root.join("runtime.mjs"))
+                    .arg(if fixture { "mock" } else { "sdk" });
+            }
             Ok(command)
         })
         .map_err(|_| io::Error::other("cannot initialize supervisor"))?;
@@ -101,14 +117,12 @@ fn installation(_: &Path) -> (PathBuf, PathBuf) {
     (env!("XIUER_DEV_NODE").into(), root.to_path_buf())
 }
 
-// T10 will supply these resources. Never fall back to a PATH lookup in release builds.
+// Only the application bundle may supply the interpreter and worker in Release.
 #[cfg(not(debug_assertions))]
 fn installation(resources: &Path) -> (PathBuf, PathBuf) {
     let node = if cfg!(windows) { "node.exe" } else { "node" };
-    (
-        resources.join("runtime").join(node),
-        resources.to_path_buf(),
-    )
+    let runtime = resources.join("runtime");
+    (runtime.join(node), runtime)
 }
 
 #[cfg(all(test, unix))]

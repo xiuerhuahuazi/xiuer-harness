@@ -456,3 +456,29 @@ test("A23 assistant Markdown, HTML, local paths and action labels are inert in b
     assert.doesNotMatch(article, /<(?:button|a|script|iframe|object|form)\b|<img[^>]*test\.invalid|href=|SYNTHETIC_PRIVATE/);
   }
 });
+
+test("A26 Release can read a demo transcript and start a blank Qwen session without sending it", async () => {
+  const qwen = { provider: "ollama", model: "qwen3-8b:latest" } as const;
+  const opened: string[] = [];
+  let sends = 0;
+  const client = new LocalClient(bridge({
+    async list() { return { projects: [project], sessionIds: ["a"], activeSessionId: null, available: true, defaultModel: qwen, grants: [] }; },
+    async snapshot() { return after; },
+    async open(_, selection) {
+      opened.push(selection.model);
+      return { ...blank, ...selection, sessionId: "b" };
+    },
+    async start() { sends++; return running; },
+  }));
+  await client.restore();
+  const view = renderToStaticMarkup(<App platform="Win32" workbench={client.snapshot()} />);
+  assert.match(view, /完整回答.*模拟会话仅供查看/);
+  assert.doesNotMatch(view, /<textarea/);
+  client.snapshot().edit("不转发");
+  await client.submit(client.snapshot().session);
+  await client.open("example");
+  assert.deepEqual(opened, [qwen.model]);
+  assert.deepEqual(client.snapshot().session.messages, []);
+  assert.equal(client.snapshot().session.draft, "");
+  assert.equal(sends, 0);
+});

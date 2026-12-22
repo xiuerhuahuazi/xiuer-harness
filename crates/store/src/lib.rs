@@ -2,6 +2,7 @@
 mod approvals;
 mod recovery;
 pub use recovery::ReviewNotice;
+mod migration;
 mod paths;
 mod tools;
 pub use tools::Tool;
@@ -107,38 +108,13 @@ impl Index {
         }
         let mut db = Connection::open(file)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;")?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => {
-                let occupied: bool =
-                    db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
-                        r.get(0)
-                    })?;
-                if occupied {
-                    return Err(Error::Schema);
-                }
-                let tx = db.transaction()?;
-                tx.execute_batch(include_str!("v1.sql"))?;
-                tx.commit()?;
-            }
-            1 => (),
-            _ => return Err(Error::Schema),
-        }
+        migration::upgrade(&mut db, &root)?;
         // Never replay a stale task. Preserve the accepted request ID and any review barrier.
         let tx = db.transaction()?;
-        let legacy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tool_calls' AND sql NOT LIKE '%workspace_patch%')",[],|r|r.get(0))?;
-        if legacy {
-            tx.execute_batch("ALTER TABLE tool_calls RENAME TO old_tool_calls;")?;
-        }
-        tx.execute_batch(include_str!("readonly.sql"))?;
-        if legacy {
-            tx.execute_batch(
-                "INSERT INTO tool_calls SELECT * FROM old_tool_calls; DROP TABLE old_tool_calls;",
-            )?;
-            tx.execute_batch(include_str!("readonly.sql"))?;
-        }
-        tx.execute_batch(include_str!("approvals.sql"))?;
-        tx.execute_batch(include_str!("recovery.sql"))?;
+        tx.execute_batch(
+            "UPDATE tool_calls SET status='interrupted', result_code='RESTART' WHERE status='running';
+             UPDATE approvals SET decision='superseded',decided_at=CURRENT_TIMESTAMP WHERE decision='pending';",
+        )?;
         let at = now()?;
         tx.execute(
             "UPDATE sessions SET revision=revision+1, updated_at=? WHERE id IN

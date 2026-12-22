@@ -100,7 +100,7 @@ fn fresh_migration_reopen_and_interruption_preserve_identity_and_idempotency() {
 
 #[test]
 fn unknown_and_unversioned_databases_are_preserved() {
-    for version in [0, 2] {
+    for version in [0, 3] {
         let dir = Sandbox::new();
         let path = dir.0.join("history");
         fs::create_dir(&path).unwrap();
@@ -215,7 +215,7 @@ fn upgrading_v1_preserves_ungranted_projects_and_interrupts_unfinished_tools() {
     index
         .connection()
         .unwrap()
-        .execute_batch("DROP TABLE tool_calls; DROP TABLE workspace_access;")
+        .execute_batch("DROP TABLE tool_calls; DROP TABLE workspace_access; DROP INDEX recent_sessions; PRAGMA user_version=1;")
         .unwrap();
     drop(index);
     let index = dir.open();
@@ -262,7 +262,7 @@ fn t06_tool_history_survives_upgrade_and_a_picker_is_not_a_practice_grant() {
     {
         let db = index.connection().unwrap();
         db.execute_batch(
-            "DROP TABLE tool_calls; DROP TABLE approvals; DROP TABLE practice_projects;",
+            "DROP TABLE tool_calls; DROP TABLE approvals; DROP TABLE practice_projects; DROP INDEX recent_sessions; PRAGMA user_version=1;",
         )
         .unwrap();
         db.execute_batch(&include_str!("readonly.sql").replace(",'workspace_patch'", ""))
@@ -342,4 +342,58 @@ fn restart_revokes_pending_approvals_and_blocks_unverified_intents_without_repla
         );
     }
     fs::remove_dir_all(p.root).unwrap();
+}
+
+#[test]
+fn a26_failed_migration_rolls_back_and_retains_a_restorable_snapshot() {
+    let dir = Sandbox::new();
+    let index = dir.seed();
+    let tree = index.tree(A).unwrap();
+    let root = dir.0.join("history");
+    let path = root.join("index.sqlite3");
+    let backup = root.join("pre-v2.sqlite3");
+    // Keep the index name occupied to force failure after creating the extension.
+    index
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TABLE workspace_access; PRAGMA user_version=1;")
+        .unwrap();
+    drop(index);
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; UPDATE workspaces SET name='wal';")
+        .unwrap();
+    assert!(Index::open(&dir.0).is_err());
+    drop(writer);
+    for file in [&path, &backup] {
+        let db = Connection::open(file).unwrap();
+        let state: (i64, String, bool) = db.query_row(
+            "SELECT user_version, name, EXISTS(SELECT 1 FROM sqlite_schema WHERE name='workspace_access')
+             FROM pragma_user_version, workspaces", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        ).unwrap();
+        assert_eq!(state, (1, "wal".into(), false));
+    }
+    assert!(matches!(Index::open(&dir.0), Err(Error::Review)));
+    assert_eq!(fs::read_to_string(&tree).unwrap(), A);
+    fs::rename(path.clone(), root.join("failed.sqlite3")).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    Connection::open(path)
+        .unwrap()
+        .execute_batch("DROP INDEX recent_sessions;")
+        .unwrap();
+    let restored = dir.open();
+    assert_eq!(restored.sessions().unwrap().len(), 2);
+    assert_eq!(restored.workspaces().unwrap()[0].name, "wal");
+    assert!(!backup.exists());
+    assert_eq!(fs::read_to_string(tree).unwrap(), A);
+}
+
+#[test]
+fn a26_stale_upgrade_copy_is_never_overwritten_or_ignored() {
+    let dir = Sandbox::new();
+    drop(dir.seed());
+    let file = dir.0.join("history/pre-v2.sqlite3");
+    fs::write(&file, b"recovery").unwrap();
+    assert!(matches!(Index::open(&dir.0), Err(Error::Review)));
+    assert_eq!(fs::read(&file).unwrap(), b"recovery");
 }

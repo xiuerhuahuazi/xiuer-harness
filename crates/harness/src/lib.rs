@@ -53,3 +53,14 @@ mod tests {
         );
     }
 }
+
+// Only linked by the standalone Release acceptance runner, never by the desktop package.
+#[cfg(feature = "acceptance")]
+pub mod acceptance {
+    use std::{
+        sync::{OnceLock, atomic::AtomicUsize},
+        time::Instant,
+    };
+    pub static FIRST_DELTA: OnceLock<Instant> = OnceLock::new();
+    pub static CHILDREN: AtomicUsize = AtomicUsize::new(0);
+}

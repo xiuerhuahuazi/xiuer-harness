@@ -36,11 +36,11 @@ const OPENAI: &[Model] = &[
 
 pub fn catalog() -> Vec<Model> {
     let mut models = Vec::new();
-    if cfg!(debug_assertions) {
+    if cfg!(any(debug_assertions, feature = "acceptance")) {
         models.extend([MOCK, TEST]);
     }
-    models.extend(OPENAI);
     models.push(QWEN);
+    models.extend(OPENAI);
     models
 }
 

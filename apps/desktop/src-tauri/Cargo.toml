@@ -17,9 +17,14 @@ tauri = { version = "=2.13.1", features = [] }
 xiuer-harness = { path = "../../../crates/harness" }
 
 [features]
+acceptance = ["xiuer-harness/acceptance"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [[test]]
 name = "workbench"
 harness = false
+
+[[example]]
+name = "installed"
+required-features = ["acceptance"]

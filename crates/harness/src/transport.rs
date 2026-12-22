@@ -84,6 +84,8 @@ impl Pipe {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
+        #[cfg(feature = "acceptance")]
+        crate::acceptance::CHILDREN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut pipe = Self {
             child,
             outgoing: Some(outgoing),
@@ -161,7 +163,10 @@ impl Drop for Pipe {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
         }
-        let _ = self.child.wait();
+        if self.child.wait().is_ok() {
+            #[cfg(feature = "acceptance")]
+            crate::acceptance::CHILDREN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }

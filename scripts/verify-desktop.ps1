@@ -40,26 +40,12 @@ try {
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo test --locked --workspace
-    # The demo uses the development toolchain. Release builds only trust installed resources.
+    cargo clippy --locked --release -p xiuer-desktop --example installed --features acceptance -- -D warnings
+    cargo build --locked --release -p xiuer-desktop --example installed --features acceptance
     cargo build --locked -p xiuer-desktop
     cargo build --locked --workspace --release
-
-    if ($IsMacOS) {
-        # Package only the local app. Ad hoc signing uses no developer identity.
-        Push-Location apps/desktop
-        try {
-            & ../../node_modules/.bin/tauri bundle --ci --bundles app --no-sign --no-binary-patching
-            & ../../node_modules/.bin/tauri bundle --debug --ci --bundles app --no-sign --no-binary-patching
-        } finally {
-            Pop-Location
-        }
-        foreach ($profile in 'release', 'debug') {
-            $app = "target/$profile/bundle/macos/xiuer-harness.app"
-            codesign --force --sign - $app
-            codesign --verify --strict $app
-            Write-Output "Verified $app"
-        }
-    }
+    & "$PSScriptRoot/package-desktop.ps1" -RustHost $rustHost
+    & ./target/release/bundle/acceptance/verify-installed.ps1
 
     foreach ($file in @('apps/desktop/ui/dist/index.html', 'packages/pi-worker/dist/index.js',
         'packages/pi-worker/dist/mock.js', 'packages/pi-worker/dist/sdk.js', $binary)) {

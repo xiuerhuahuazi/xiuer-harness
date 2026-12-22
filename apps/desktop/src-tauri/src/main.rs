@@ -20,7 +20,11 @@ fn main() {
         Ok(runtime) => runtime,
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
         Err(_) => {
-            eprintln!("Unable to initialize the local runtime");
+            rfd::MessageDialog::new()
+                .set_title("无法打开本机工作台")
+                .set_level(rfd::MessageLevel::Error)
+                .set_description("请检查应用数据目录权限、磁盘空间和版本。如果 history 下有 pre-v2.sqlite3，请先备份整个 history 并按升级说明恢复，勿覆盖原文件。")
+                .show();
             std::process::exit(1);
         }
     };

@@ -17,5 +17,3 @@ CREATE TABLE IF NOT EXISTS tool_calls (
   truncated INTEGER,
   PRIMARY KEY (run_id,call_id)
 ) STRICT;
-
-UPDATE tool_calls SET status='interrupted', result_code='RESTART' WHERE status='running';

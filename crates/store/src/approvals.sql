@@ -20,4 +20,3 @@ CREATE TABLE IF NOT EXISTS approvals (
   operation_id TEXT UNIQUE,
   UNIQUE(run_id,call_id)
 ) STRICT;
-UPDATE approvals SET decision='superseded',decided_at=CURRENT_TIMESTAMP WHERE decision='pending';

@@ -4,7 +4,7 @@
 
 **一个由用户控制本机操作的 Agent Harness。** 你选择项目，查看智能体想读取或修改的内容，再决定是否批准这一次写入。遇到中断，Harness 先核对磁盘上的实际结果，再允许下一次修改。
 
-**T09 新增网络诊断和仅本次启动生效的代理设置。** Windows 和 macOS 共用桌面工作台，各自保存历史，默认离线。选择「打开文件夹」，核对系统窗口中的路径并点「允许只读」。如果只想聊天，选择「使用临时项目」，它不会授予系统临时目录的读取权限。
+**T10 提供自带 Node 和 Pi 的本机应用。** Windows 和 macOS 共用桌面工作台，各自保存历史，默认离线。选择「打开文件夹」，核对系统窗口中的路径并点「允许只读」。如果只想聊天，选择「使用临时项目」，它不会授予系统临时目录的读取权限。
 
 - 选择本机 Qwen 后，可点击「查看项目目录」并发送，或询问某个文件。卡片会显示相对路径、访问结果和耗时。「会话详情」可以复制路径、回看工具记录。
 - 每次只列一层目录，最多显示前 200 项。只读不超过 128 KiB 的 UTF-8 文本。链接、常见凭据和临时文件会被过滤。普通文件内仍可能含有秘密，请仅选择适合交给当前模型的文件夹。
@@ -58,13 +58,22 @@
 - 阅读发送说明后，按项目决定是否允许。提示词、历史上下文及工具结果可能发往 OpenAI，调用可能计费。点击「填入测试消息」只填充草稿，点击「发送」或按 Enter 才会请求模型。无需联网即可完成所有自动化测试。
 - 授权可随时撤回，退出时自动失效。密钥保留到手动移除。重启后浏览历史无需重新授权。若要续聊，需再次确认发送，所选模型会收到当前分支的上下文。
 
+## 使用本机候选包
+
+先退出旧版。首次升级前，在「设置 → 本机历史」查看位置，另存完整的 `history` 目录，包括索引和会话树。两个系统独立升级和保存。
+
+- Windows 11 x64 需要 WebView2。运行 `target/release/bundle/windows/xiuer-harness-setup.exe`，安装到本用户的独立程序目录。以后在原位置升级，通过「已安装的应用」卸载。
+- macOS 打开 `target/release/bundle/macos/xiuer-harness.app`。移动或替换整个应用，卸载时移走该应用。这个本机构建使用临时签名，未公证。
+- 两端都无需另装 Node 或 Pi。Release 新会话默认选本机 Qwen，模型和 Ollama 需另行准备。打开应用不会请求模型。开发版的模拟会话在 Release 中仅供查看，选择模型会新开空白会话。卸载保留项目、应用历史及系统凭据。
+- 首次启动把旧索引升级到 v2。升级失败时请保留 `history/pre-v2.sqlite3` 和原目录，按[恢复说明](DELIVERY.md#t10-安装升级与性能验收)处理。旧版无法直接读取 v2。
+
 ## 从源码运行
 
 两端都需要 Git、PowerShell 7.5 以上版本、[Node.js 24.23.0](https://nodejs.org/dist/v24.23.0/) 及其原配 npm 11.21.3、[rustup](https://rust-lang.org/tools/install/)。进入仓库后 rustup 会按 `rust-toolchain.toml` 选择 Rust 1.100.1、Clippy 和 rustfmt。
 
 | 系统 | [原生构建环境](https://v2.tauri.app/start/prerequisites/) | 构建后打开 |
 | --- | --- | --- |
-| Windows 11 x64 | Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、WebView2、Rust MSVC 主机 | `target/debug/xiuer-desktop.exe` |
+| Windows 11 x64 | Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、WebView2、Rust MSVC 主机和 Inno Setup 6.7 | `target/debug/xiuer-desktop.exe` |
 | macOS | Xcode 命令行工具、与本机架构匹配的 Rust Apple Darwin 主机 | `target/debug/bundle/macos/xiuer-harness.app` |
 
 在完整的 Git 工作区根目录启动 `pwsh`，运行以下命令。首次安装需要联网获取依赖。脚本按锁文件重装本项目的 node_modules，执行类型检查、测试和原生构建。无需模型密钥。
@@ -74,7 +83,7 @@
 ./scripts/verify-desktop.ps1
 ```
 
-本机演示版使用开发时定位的 Node 和源码树内的适配层，请保留这两处环境，仅在可信的开发副本使用测试密钥。代码修改后可以用 `npm run desktop`（Windows 可用 `npm.cmd run desktop`）重建资源并启动。脚本同时校验 Release 构建，缺少应用内运行时资源的 Release 产物会明确提示不可用。T10 再验收随包运行时。Mac 应用仅做本机临时签名，未公证。详细命令见 [交付说明](DELIVERY.md)。
+本机演示版使用开发时定位的 Node 和源码树内的适配层，请保留这两处环境，仅在可信的开发副本使用测试密钥。代码修改后可以用 `npm run desktop`（Windows 可用 `npm.cmd run desktop`）重建资源并启动。验证脚本还会构建候选包，在隔离路径做安装测试并多次打开验收窗口。详细命令见 [交付说明](DELIVERY.md)。
 
 ## 设计边界
 

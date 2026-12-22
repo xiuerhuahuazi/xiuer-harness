@@ -24,7 +24,7 @@ export function Conversation({
   const active = playing === session.id;
   const online = session.selection?.provider === "openai";
   const ollama = session.selection?.provider === "ollama";
-  const locked = !!(session.historyError || session.workspaceAvailable === false || playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
+  const locked = !!(session.archivedDemo || session.historyError || session.workspaceAvailable === false || playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
   const readable = local && (session.practice || (session.readable && (online || ollama)));
   const blocked = local?.reviews.some(r => r.workspaceId === session.projectId);
   const stopTitle = online || ollama || session.practice ? "停止任务" : "停止模拟";
@@ -114,7 +114,9 @@ export function Conversation({
         {online && !local?.allowed && <button className="resume" onClick={settings}>
           <Icon name="shield" size={16} />设置密钥与发送授权<Icon name="right" size={14} />
         </button>}
-        <div className="composer">
+        {session.archivedDemo ? <button className="resume" onClick={settings}>
+          开发版模拟会话仅供查看，选择模型新建会话<Icon name="right" size={14} />
+        </button> : <div className="composer">
           <textarea ref={field} aria-label="任务内容"
             placeholder={empty ? "描述你的任务，或试试下面的建议…" : "继续输入任务…"}
             rows={empty ? 3 : 2} value={draft} spellCheck={false}
@@ -151,9 +153,9 @@ export function Conversation({
               </button>
             )}
           </div>
-        </div>
+        </div>}
         {draft && error && <p className="error" role="alert">{error}</p>}
-        {empty && ((!online && !ollama) || !draft) && (
+        {empty && !session.archivedDemo && ((!online && !ollama) || !draft) && (
           <div className="suggestions" aria-label="建议任务">
             {suggestions.map(item => (
               <button key={item.label} onClick={() => {

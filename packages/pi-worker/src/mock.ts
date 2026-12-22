@@ -10,6 +10,22 @@ type FixtureEvent =
 
 // Fixed offline responses. Only persistent desktop sessions use Pi's local tree manager.
 async function* fixture(text: string, signal: AbortSignal): AsyncGenerator<FixtureEvent> {
+  if (text === "/burst") {
+    for (let i = 0; i < 10_000; i++) yield { kind: "text.delta", text: "字" };
+    yield { kind: "message.final", text: "字".repeat(10_000) };
+    yield { kind: "agent_settled" };
+    return;
+  }
+  if (text === "/measure") {
+    await delay(100, undefined, { signal });
+    yield { kind: "text.delta", text: "首段" };
+    if (!signal.aborted) {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
+    // Keep cancellation observable even on an instantly responsive test worker.
+    await delay(300);
+    return;
+  }
   if (text === "/wait") {
     await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     return;
