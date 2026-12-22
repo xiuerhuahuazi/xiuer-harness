@@ -1,6 +1,21 @@
 //! Engine-independent workspace permissions. New sessions always start read-only.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+mod approval;
+pub use approval::{Approval, FileResult};
+pub mod network;
+mod protocol;
+pub mod provider;
+mod runtime;
+pub mod sessions;
+mod tools;
+mod transport;
+pub use xiuer_workspace::selection;
+mod wire;
+
+pub use runtime::{Event, Fault, Outcome, Run, Runtime};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum AccessMode {
     #[default]
     Read,
@@ -37,4 +52,15 @@ mod tests {
             ["workspace_list", "workspace_read", "workspace_patch"]
         );
     }
+}
+
+// Only linked by the standalone Release acceptance runner, never by the desktop package.
+#[cfg(feature = "acceptance")]
+pub mod acceptance {
+    use std::{
+        sync::{OnceLock, atomic::AtomicUsize},
+        time::Instant,
+    };
+    pub static FIRST_DELTA: OnceLock<Instant> = OnceLock::new();
+    pub static CHILDREN: AtomicUsize = AtomicUsize::new(0);
 }

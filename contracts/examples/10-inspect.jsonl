@@ -1,0 +1,6 @@
+{"v":1,"epoch":"e10","seq":1,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"resume","mode":"read","provider":"mock","model":"fixture-v1","piSessionId":"pi1"}}
+{"v":1,"epoch":"e10","seq":1,"from":"pi","sessionId":"s1","kind":"history.item","body":{"messageId":"u1","role":"user","text":"你好"}}
+{"v":1,"epoch":"e10","seq":2,"from":"pi","sessionId":"s1","kind":"history.item","body":{"messageId":"a1","role":"assistant","text":"你好。"}}
+{"v":1,"epoch":"e10","seq":3,"from":"pi","sessionId":"s1","kind":"session.ready","body":{"sdkVersion":"1.10.0","piSessionId":"pi1","provider":"mock","model":"fixture-v1","activeTools":["workspace_list","workspace_read"],"historyTruncated":false}}
+{"v":1,"epoch":"e10","seq":2,"from":"rust","sessionId":"s1","kind":"session.close","body":{}}
+{"v":1,"epoch":"e10","seq":4,"from":"pi","sessionId":"s1","kind":"session.closed","body":{}}

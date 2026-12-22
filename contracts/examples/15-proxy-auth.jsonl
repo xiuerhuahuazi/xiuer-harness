@@ -1,0 +1,7 @@
+{"v":1,"epoch":"e15","seq":1,"from":"rust","sessionId":"s1","kind":"session.open","body":{"intent":"new","mode":"confirm","provider":"openai","model":"gpt-5-mini"}}
+{"v":1,"epoch":"e15","seq":1,"from":"pi","sessionId":"s1","kind":"session.ready","body":{"sdkVersion":"1.10.0","piSessionId":"pi1","provider":"openai","model":"gpt-5-mini","activeTools":["workspace_list","workspace_read","workspace_patch"],"historyTruncated":false}}
+{"v":1,"epoch":"e15","seq":2,"from":"rust","sessionId":"s1","runId":"run15","kind":"run.start","body":{"text":"连接测试"}}
+{"v":1,"epoch":"e15","seq":2,"from":"pi","sessionId":"s1","runId":"run15","kind":"run.started","body":{}}
+{"v":1,"epoch":"e15","seq":3,"from":"pi","sessionId":"s1","runId":"run15","kind":"run.settled","body":{"outcome":"failed","error":{"code":"PROXY_AUTH_REQUIRED","message":"代理要求认证"}}}
+{"v":1,"epoch":"e15","seq":3,"from":"rust","sessionId":"s1","kind":"session.close","body":{}}
+{"v":1,"epoch":"e15","seq":4,"from":"pi","sessionId":"s1","kind":"session.closed","body":{}}
