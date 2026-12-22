@@ -57,7 +57,9 @@ export function Details({ readable, project, session, close, stop, dragRegion, p
         <h2>会话详情</h2>
         <button className="icon-button" aria-label="关闭详情" onClick={close}><Icon name="close" /></button>
       </div>
-      {stop && <button className="nav-action new" onClick={stop}><Icon name="stop" />停止任务</button>}
+      {stop && <button className="nav-action new" onClick={stop} disabled={session.stopPending || session.run?.stopRequested}>
+        <Icon name="stop" />停止任务
+      </button>}
       <dl>
         <div><dt>{local ? "本机项目" : "示例项目"}</dt><dd>{project}</dd></div>
         {path && <div className="directory"><dt>项目路径</dt><dd>{path}</dd></div>}
@@ -68,7 +70,7 @@ export function Details({ readable, project, session, close, stop, dragRegion, p
       <dl>
         <div><dt>工作区权限</dt><dd>{session.mode === "confirm" ? "逐次确认" : "默认只读"}</dd></div>
         <div><dt>{local ? "模型" : "引擎适配器"}</dt><dd>{local ? modelLabel(session.selection) : "未启动"}</dd></div>
-        {local && <div><dt>任务状态</dt><dd>{runLabel(session.run, session.selection?.provider)}</dd></div>}
+        {local && <div><dt>任务状态</dt><dd>{runLabel(session)}</dd></div>}
         <div><dt>文件工具</dt><dd>{session.workspaceAvailable === false ? "目录不可用" : session.mode === "confirm" ? "读取、提议修改" : readable ? "列目录、读文本" : "未授权"}</dd></div>
       </dl>
       <p>{online ? "已选择 OpenAI API。确认发送后，对话和读取结果可能发送至 OpenAI 并产生费用。"

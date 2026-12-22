@@ -83,7 +83,7 @@ export function Conversation({
             {session.fileOutcome === "original_present" && <p className="file-verified">重启核对后，文件仍为原版本。</p>}
             {session.fileOutcome === "acknowledged" && <p className="file-verified">已保留现状并结束复核。</p>}
             {session.fileOutcome === "needs_review" && !blocked && <div className="history-warning" role="alert">文件结果待核对。请重启应用以检查磁盘状态。</div>}
-            {active && <p className="progress" role="status">{local ? runLabel(session.run, session.selection?.provider) : "正在模拟回复…"}</p>}
+            {active && <p className="progress" role="status">{local ? runLabel(session) : "正在模拟回复…"}</p>}
             {!active && session.run?.reason && <div className="outcome" role="status">
               {session.run.reason}
               {online && <button onClick={settings}>打开设置</button>}
@@ -142,7 +142,7 @@ export function Conversation({
               </button>
               : <span className="mode"><Icon name="shield" size={16} />只读</span>}
             {active ? (
-              <button className="send" onClick={stop} disabled={session.run?.stopRequested}
+              <button className="send" onClick={stop} disabled={session.stopPending || session.run?.stopRequested}
                 title={stopTitle} aria-label={stopTitle}>
                 <Icon name="stop" size={19} />
               </button>

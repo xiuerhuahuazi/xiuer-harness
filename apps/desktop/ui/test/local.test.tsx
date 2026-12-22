@@ -482,3 +482,70 @@ test("A26 Release can read a demo transcript and start a blank Qwen session with
   assert.equal(client.snapshot().session.draft, "");
   assert.equal(sends, 0);
 });
+
+test("A24 stop is visible before the bridge replies and a late failure cannot change the next run", async () => {
+  let receive!: (change: Change) => void;
+  let reject!: (reason: Error) => void;
+  let stops = 0;
+  const client = new LocalClient(bridge({
+    async snapshot() { return before; },
+    async subscribe(_, __, emit) { receive = emit; return null; },
+    cancel() { stops++; return new Promise<RunState>((_, fail) => { reject = fail; }); },
+  }));
+  await client.restore();
+  const previous = client.snapshot().session;
+  const pending = client.stop(previous);
+  for (const platform of ["Win32", "MacIntel"]) {
+    const html = renderToStaticMarkup(<App platform={platform} workbench={client.snapshot()} />);
+    assert.match(html, /正在停止.*class="send" disabled/);
+  }
+  assert.equal(client.snapshot().playing, "a");
+  assert.deepEqual(client.snapshot().session.run, running);
+  await client.stop(previous);
+  assert.equal(stops, 1);
+  receive({ ...final, revision: 3, type: "run.changed", data: { ...running, state: "completed", title: "完成" } });
+  assert.equal(client.snapshot().playing, undefined);
+  assert.equal(client.snapshot().session.stopPending, false);
+  receive({ ...final, revision: 4, runId: "next", type: "run.changed",
+    data: { ...running, runId: "next", title: "新任务", user: { role: "user", runId: "next", text: "新任务" } } });
+  reject(new Error("stale"));
+  await pending;
+  await client.stop(previous);
+  assert.equal(stops, 1);
+  assert.equal(client.snapshot().local?.error, undefined);
+  assert.equal(client.snapshot().session.run?.runId, "next");
+});
+
+test("A24 pending stop blocks a stale approval, permits retry on IPC failure and preserves the Rust snapshot", async () => {
+  const pending = advance(confirm, request)!;
+  let receive!: (change: Change) => void;
+  let attempts = 0;
+  const client = new LocalClient(bridge({
+    async snapshot() { return pending; },
+    async subscribe(_, __, emit) { receive = emit; return null; },
+    async cancel() {
+      if (++attempts === 1) throw new Error("synthetic failure");
+      return { ...running, stopRequested: true, state: "cancelling" };
+    },
+    async approval() { return { accepted: true }; },
+  }));
+  await client.restore();
+  const old = client.snapshot();
+  const failed = client.stop(old.session);
+  assert.equal(client.snapshot().session.pendingApproval, null);
+  assert.equal(await old.local!.approval("decision", "approve"), false);
+  await failed;
+  assert.equal(client.snapshot().session.pendingApproval?.approvalId, "decision");
+  assert.ok(client.snapshot().local?.error);
+  await client.stop(client.snapshot().session);
+  assert.equal(attempts, 2);
+  assert.equal(client.snapshot().local?.error, undefined);
+  assert.equal(client.snapshot().session.run?.state, "awaiting_approval");
+  assert.equal(client.snapshot().session.stopPending, true);
+  receive({ ...final, revision: 4, type: "run.changed",
+    data: { ...running, stopRequested: true, state: "cancelling", title: "测试" } });
+  assert.equal(client.snapshot().session.stopPending, false);
+  assert.equal(client.snapshot().session.run?.state, "cancelling");
+  assert.equal(client.snapshot().session.pendingApproval, null);
+  assert.equal(client.snapshot().playing, "a");
+});

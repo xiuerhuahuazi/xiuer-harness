@@ -146,6 +146,9 @@ try {
         }
         $result | ConvertTo-Json -Depth 5 | Set-Content "$PSScriptRoot/A24.json"
         Write-Output "A24 P95 ms $($p95 | ConvertTo-Json -Compress) targets met=$met"
+        if (!$met -and $env:GITHUB_ACTIONS) {
+            Write-Output '::warning title=A24 performance::A hosted P95 exceeded the target. See A24.json for all 30 samples.'
+        }
         if ($RequireTargets -and !$met) { throw 'A24 performance limits exceeded' }
     }
     if ($IsWindows) {

@@ -79,6 +79,7 @@ export type Session = {
   pendingApproval?: Approval | null;
   fileOutcome?: FileOutcome | null;
   archivedDemo?: boolean;
+  stopPending?: boolean;
   historyTruncated?: boolean;
   historyError?: boolean;
   workspaceAvailable?: boolean;
@@ -134,8 +135,10 @@ export interface Workbench {
   stop(): void;
 }
 
-export function runLabel(run?: RunState | null, provider: Selection["provider"] = "mock") {
+export function runLabel({ run, selection, stopPending }: Session) {
   if (!run) return "等待发送";
+  if (stopPending) return run.state === "committing" ? "正在停止，等待文件核验…" : "正在停止…";
+  const provider = selection?.provider ?? "mock";
   if (run.attempt && run.state === "running") return `正在重试 · 第 ${run.attempt} 次`;
   return {
     starting: provider === "mock" ? "正在启动模拟进程…" : "正在启动 Pi SDK…",

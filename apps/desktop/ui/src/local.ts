@@ -143,6 +143,8 @@ export class LocalClient {
   private tokens = new Map<string, symbol>();
   private selected = "";
   private pending = new Map<string, { text: string; request: string }>();
+  // A click can precede the Rust cancellation event. Keep the intent out of the revisioned snapshot.
+  private stopping?: { sessionId: string; runId: string };
   private switching = false;
   private sending = false;
   private loading = true;
@@ -163,6 +165,12 @@ export class LocalClient {
   snapshot = () => this.state;
 
   private emit() {
+    if (this.stopping) {
+      const view = this.views.get(this.stopping.sessionId);
+      if (!view || view.run?.runId !== this.stopping.runId || view.run.stopRequested || !active(view)) {
+        this.stopping = undefined;
+      }
+    }
     this.state = this.materialize();
     this.listeners.forEach(callback => callback());
   }
@@ -178,7 +186,9 @@ export class LocalClient {
       selection: { provider: view.provider, model: view.model },
       readable: this.projects.some(p => p.id === view.workspaceId && p.readable),
       mode: view.mode, practice: this.projects.some(p => p.id === view.workspaceId && p.practice),
-      pendingApproval: view.pendingApproval, fileOutcome: view.fileOutcome,
+      stopPending: this.stopping?.sessionId === view.sessionId,
+      pendingApproval: this.stopping?.sessionId === view.sessionId ? null : view.pendingApproval,
+      fileOutcome: view.fileOutcome,
       archivedDemo: view.provider === "mock" && this.defaultModel?.provider !== "mock",
       historyTruncated: view.historyTruncated, historyError: view.historyError,
       workspaceAvailable: view.workspaceAvailable, updatedAt: view.updatedAt,
@@ -220,7 +230,8 @@ export class LocalClient {
         practice: () => { void this.open(undefined, false, undefined, true); },
         mode: mode => { if (session.selection) void this.choose(session, session.selection, mode); },
         approval: async (id, decision) => {
-          if (this.switching || session.id !== this.selected || this.views.get(session.id)?.pendingApproval?.approvalId !== id) return false;
+          if (this.switching || this.stopping || session.id !== this.selected
+            || this.views.get(session.id)?.pendingApproval?.approvalId !== id) return false;
           this.error = undefined;
           try { return (await this.api.approval(id, decision)).accepted; }
           catch (error) {
@@ -485,10 +496,25 @@ export class LocalClient {
   }
 
   async stop(session: Session) {
-    if (!session.run || session.run.stopRequested || this.state.playing !== session.id) return;
+    const run = this.views.get(session.id)?.run;
+    if (this.stopping || !run || run.runId !== session.run?.runId || run.stopRequested || this.state.playing !== session.id) return;
+    const request = { sessionId: session.id, runId: run.runId };
+    this.stopping = request;
+    this.error = undefined;
+    this.emit();
     try {
-      await this.api.cancel(session.id, session.run.runId);
-    } catch (error) { this.report(error); }
+      const reply = await this.api.cancel(session.id, run.runId);
+      // A terminal event or a newer run can arrive before this reply.
+      if (this.stopping === request && !reply.stopRequested) {
+        this.stopping = undefined;
+        this.emit();
+        await this.checkProgress();
+      }
+    } catch (error) {
+      if (this.stopping !== request) return;
+      this.stopping = undefined;
+      this.report(error);
+    }
   }
 }
 
