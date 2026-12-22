@@ -29,6 +29,21 @@ fn main() {
     }
     // Resolve the developer toolchain once, never from a selected project at runtime.
     if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        // Only the workbench integration test links this archive.
+        let mut probe = cc::Build::new();
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+            probe
+                .flag("-fobjc-arc")
+                .flag("-fblocks")
+                .file("tests/native/pinyin.m")
+                .file("tests/native/dialogs.m");
+        } else {
+            probe
+                .flag_if_supported("/utf-8")
+                .file("tests/native/dialogs.c");
+        }
+        println!("cargo:rerun-if-changed=tests/native");
+        probe.cargo_metadata(false).compile("xiuer_acceptance");
         let node = std::process::Command::new("node")
             .args(["--print", "process.execPath"])
             .env_remove("NODE_OPTIONS")

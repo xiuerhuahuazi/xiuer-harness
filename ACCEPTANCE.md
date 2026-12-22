@@ -2,7 +2,39 @@
 
 [任务 #27](https://github.com/xiuerhuahuazi/xiuer-harness/issues/27) 以 [T10 的 b488658](https://github.com/xiuerhuahuazi/xiuer-harness/commit/b488658244c87c28a07ba362735058cd6a42c34f) 为产品基线。判据见[验收矩阵](DELIVERY.md#验收矩阵)和[规格](SPEC.md)。下表记录本机自动化及人工复核范围。关联 PR 单列最终提交的两端 CI、平台专用分支和补测结果。首版发布验收仍然开放。
 
-## 逐项证据
+## 七项原生环境补验
+
+[任务 #29](https://github.com/xiuerhuahuazi/xiuer-harness/issues/29) 接续 [PR #28](https://github.com/xiuerhuahuazi/xiuer-harness/pull/28) 的七项待复核条件。下方初测表保留当时结果。本轮以 macOS 27.2.1 Arm64 为本机环境，两端 CI 结果及 A24 原始工件随本次 PR 记录。
+
+| 用例 | 本机补验结果 | 仍需区分的条件 |
+|---|---|---|
+| A03 中文输入 | 系统拼音收到原生按键，空格选择「测试」，组字中回车保留草稿。WebKit 产生可信的组字开始和结束事件，两次均未发送。原输入源已恢复 | 按键由测试程序构造，未做 Windows 真人输入法测试 |
+| A06 凭据 | 新建独立文件钥匙串，用随机值检查空状态、取消、保存、替换、取消移除和移除。旧值不可读，临时存储已删除 | 未触碰登录钥匙串或现有密钥。真实云端账号与鉴权仍未测试 |
+| A09 清除 | 系统弹窗显示目标标题，默认取消。取消后原会话树逐字节一致，确认后只有目标消失，重启未恢复，待复核会话禁止清除 | Windows 同样走原生弹窗，CI 使用离线模型 |
+| A20 文件复核 | 先用无法安全保留的元数据触发真实复核。关闭运行时后由独立进程改写，再打开核对根目录、文件和操作编号。取消后仍受限，确认后保留外部内容，重启可追踪决定 | 另由 A19、A20 子进程测试覆盖强制中断和文件删除 |
+| A22 代理 | 本机 Qwen 连接诊断和聊天通过，指定的测试代理未收到连接。离线另验直连、代理故障和恢复 | 仍需预设手动代理的 Windows 隔离用户，核对来源及系统设置 |
+| A24 性能 | 安装版以确定性模拟采样，真实 Qwen 耗时另记 | 指定 Windows 11 x64、4 核、16 GB、SSD 仍待实机测量 |
+| A26 安装升级 | 本机按隔离 PATH、中文含空格路径、合成 v1 数据、迁移故障与卸载流程验证 | 全新 Windows 11 用户与实际候选安装器仍待实机验收 |
+
+**复跑方式** 先执行 `./scripts/check.ps1` 和 `./scripts/verify-desktop.ps1`。[原生弹窗验收](apps/desktop/src-tauri/tests/native/mod.rs)随离线工作台运行，只允许处理本测试主窗口、目标文本和操作匹配的弹窗。探针只链接工作台测试，Release 不含自动点击入口。
+
+在已启用简体拼音的交互式 Mac 上，单独运行下列命令。第一条会临时激活工作台并使用拼音输入，请在结束前保持窗口在前台。第二、三条单独编译并运行[钥匙串验收程序](scripts/verify-keychain.m)，使用系统文件钥匙串 API 以便限制查询范围。两种补测均禁用 CI。
+
+```sh
+cargo test --locked -p xiuer-desktop --test workbench -- --system-pinyin
+clang -fobjc-arc -fblocks -Wno-deprecated-declarations -Wall -Werror -framework Security -framework AppKit scripts/verify-keychain.m -o target/verify-keychain
+./target/verify-keychain
+```
+
+**本机 Qwen** 仅在已单独授权本机实测后，分别运行下列入口。前两项本轮一次通过，耗时分别为 13.40 秒和 5.17 秒。第三项合计 51.23 秒，包含模型、原生弹窗和重启。它新建两条测试会话，分别使用固定连接测试句及固定的练习修改任务，仅允许读取合成练习目录。批准前核对 README 文件名及预期的单行替换，禁止使用用户项目或历史。
+
+```sh
+cargo test --locked -p xiuer-desktop --test workbench -- --local-qwen-diagnostics
+cargo test --locked -p xiuer-desktop --test workbench -- --local-qwen
+cargo test --locked -p xiuer-desktop --test workbench -- --local-qwen-dialogs
+```
+
+## 初测逐项证据
 
 表中引用测试名或场景关键词，便于在测试输出中定位。标记「待复核」的行已有自动化结果，最后一列列出需要保留的人工或环境条件。所有故障和文件操作都使用隔离数据。
 

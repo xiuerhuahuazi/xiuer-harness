@@ -1,4 +1,7 @@
 //! Run the bundled React UI and the real command handler on the OS main thread.
+#[cfg(debug_assertions)]
+mod native;
+
 #[cfg(not(debug_assertions))]
 fn main() {}
 
@@ -13,9 +16,26 @@ fn main() {
     let approval = std::env::args().any(|arg| arg == "--local-qwen-approval");
     let ordinary = std::env::args().any(|arg| arg == "--local-qwen-recovery");
     let probe = std::env::args().any(|arg| arg == "--local-qwen-diagnostics");
-    let local_qwen =
-        read || approval || ordinary || probe || std::env::args().any(|arg| arg == "--local-qwen");
-    assert!(!local_qwen || std::env::var_os("CI").is_none());
+    let dialogs = std::env::args().any(|arg| arg == "--local-qwen-dialogs");
+    let local_qwen = read
+        || approval
+        || ordinary
+        || probe
+        || dialogs
+        || std::env::args().any(|arg| arg == "--local-qwen");
+    let pinyin = std::env::args().any(|arg| arg == "--system-pinyin");
+    assert!(
+        !pinyin || cfg!(target_os = "macos"),
+        "System Pinyin requires macOS"
+    );
+    assert!(!(local_qwen || pinyin) || std::env::var_os("CI").is_none());
+    assert!(
+        std::env::args()
+            .filter(|a| a.starts_with("--local-qwen") || a == "--system-pinyin")
+            .count()
+            <= 1,
+        "Run one explicit verification mode at a time"
+    );
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target")
         .canonicalize()
@@ -114,6 +134,10 @@ fn main() {
         remove_fixture(&project).unwrap();
     }
     assert_eq!(status, 0);
+    if dialogs {
+        println!("PASS  Local Qwen native history and file review dialogs.");
+        return;
+    }
     if ordinary {
         println!(
             "PASS  Local Qwen, explicit confirm on an authorized non-practice test folder, BOM, CRLF, no final newline, disk and restart."
@@ -205,6 +229,11 @@ fn smoke(
             thread::sleep(Duration::from_millis(35));
         }
     };
+    if std::env::args().any(|arg| arg == "--local-qwen-dialogs") {
+        wait("document.querySelector('.start-actions') && window.__TAURI_INTERNALS__");
+        native::dialogs(&window, data, true, wait);
+        return;
+    }
     let click = |selector: &str| {
         let element = format!("document.querySelector('{selector}')");
         wait(&format!("{element} && !{element}.disabled"));
@@ -591,6 +620,10 @@ fn smoke(
         std::io::ErrorKind::WouldBlock
     );
     click("dialog [aria-label=\"关闭\"]");
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--system-pinyin") {
+        native::pinyin(&window, wait);
+    }
     type_text("/retry");
     window.eval(r#"(() => {
         const field = document.querySelector("textarea");
@@ -714,4 +747,5 @@ fn smoke(
     );
     click("dialog [aria-label=\"关闭\"]");
     practice();
+    native::dialogs(&window, data, false, wait);
 }
