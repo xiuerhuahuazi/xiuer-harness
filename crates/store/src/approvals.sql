@@ -21,5 +21,3 @@ CREATE TABLE IF NOT EXISTS approvals (
   UNIQUE(run_id,call_id)
 ) STRICT;
 UPDATE approvals SET decision='superseded',decided_at=CURRENT_TIMESTAMP WHERE decision='pending';
-UPDATE file_ops SET phase='needs_review' WHERE phase='intent' AND operation_id IN
-  (SELECT operation_id FROM approvals WHERE operation_id IS NOT NULL);

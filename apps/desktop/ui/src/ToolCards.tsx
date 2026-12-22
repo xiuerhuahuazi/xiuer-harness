@@ -11,6 +11,12 @@ const reasons: Record<string, string> = {
 };
 
 function result(tool: ToolCall) {
+  switch (tool.fileOutcome) {
+    case "target_present": return "核对后目标内容已存在";
+    case "original_present": return "仍为原版本";
+    case "needs_review": return "待人工复核";
+    case "acknowledged": return "已保留现状";
+  }
   if (tool.decision === "rejected") return "本次修改被拒绝";
   if (tool.decision === "superseded") return "审批已失效";
   if (tool.name === "workspace_patch" && tool.status === "completed") return "已批准 · 写入已核验";
@@ -36,7 +42,7 @@ export function ToolCards({ tools }: { tools: ToolCall[] }) {
           <Icon name={list ? "folder" : patch ? "edit" : "file"} size={16} />
           <span>{list ? "列出目录" : patch ? "修改文件" : "读取文件"}</span>
           <bdi title={tool.path ?? undefined}>{tool.path === "." ? "项目根目录" : tool.path ?? "路径已隐藏"}</bdi>
-          <span className="tool-result" title={tool.resultCode ?? undefined}>{result(tool)}</span>
+          <span className="tool-result" title={tool.operationId ? "操作编号 " + tool.operationId : tool.resultCode ?? undefined}>{result(tool)}</span>
           {tool.elapsedMs != null && <time>{tool.elapsedMs} ms</time>}
         </li>;
       })}

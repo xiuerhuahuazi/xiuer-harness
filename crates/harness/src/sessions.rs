@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
-pub use xiuer_store::{Index, Tool, Workspace};
+pub use xiuer_store::{Index, ReviewNotice, Tool, Workspace};
 
 const HISTORY: usize = 128;
 type Sink = Box<dyn Fn(Change) -> bool + Send>;
@@ -320,11 +320,15 @@ impl Session {
                 if !run.stop_requested {
                     run.state = "running";
                 }
+                if file.file_outcome == "needs_review" {
+                    self.snapshot.mode = AccessMode::Read;
+                }
                 self.snapshot.file_outcome = Some(file.file_outcome.clone());
                 self.publish(Update::File(file));
                 return;
             }
             Event::Tool(tool) => {
+                let tool = *tool;
                 if tool.name == "workspace_patch" && self.snapshot.file_outcome.is_none() {
                     self.snapshot.file_outcome = Some("unchanged".into());
                 }
@@ -352,6 +356,7 @@ impl Session {
             Event::Finished(outcome) => {
                 self.snapshot.pending_approval = None;
                 if run.state == "committing" {
+                    self.snapshot.mode = AccessMode::Read;
                     self.snapshot.file_outcome = Some("needs_review".into());
                 }
                 // The supervisor reserves a terminal slot even if the consumer was stalled.
@@ -717,6 +722,10 @@ impl Sessions {
         if mode == AccessMode::Confirm {
             let d = s.durable.as_ref().ok_or(Error::BadRequest)?;
             if selection == MOCK
+                || (selection.provider == "mock"
+                    && !d
+                        .index
+                        .practice_grant(&s.snapshot.workspace_id, &d.identity, &s.cwd)?)
                 || !d
                     .index
                     .can_propose(&s.snapshot.workspace_id, &d.identity, &s.cwd)?
@@ -742,6 +751,53 @@ impl Sessions {
             s.listener = None;
         }
         Ok(s.snapshot.clone())
+    }
+
+    pub fn acknowledge(
+        &self,
+        runtime: &Runtime,
+        ticket: &ReviewNotice,
+        confirmed: bool,
+    ) -> Result<bool, Error> {
+        if !confirmed {
+            return Ok(false);
+        }
+        let mut store = self.0.lock().unwrap();
+        if store.sessions.iter().any(Session::active) || store.changing_credentials {
+            return Err(Error::Busy);
+        }
+        let index = store.index.clone().ok_or(Error::Database)?;
+        let affected = store
+            .sessions
+            .iter()
+            .filter(|s| s.snapshot.workspace_id == ticket.workspace_id)
+            .map(|s| s.snapshot.session_id.clone())
+            .collect();
+        runtime
+            .invalidate(affected)
+            .map_err(|_| Error::Unavailable)?;
+        index.acknowledge(ticket, true)?;
+        for s in store
+            .sessions
+            .iter_mut()
+            .filter(|s| s.snapshot.workspace_id == ticket.workspace_id)
+        {
+            let view = &mut s.snapshot;
+            view.mode = AccessMode::Read;
+            view.tools = index.tools(&view.session_id)?;
+            view.file_outcome = view
+                .run
+                .as_ref()
+                .map(|r| index.file_outcome(&r.run_id))
+                .transpose()?
+                .flatten();
+            view.updated_at =
+                Some(index.configure(&view.session_id, view.selection.model, view.revision + 1)?);
+            view.revision += 1;
+            s.history.clear();
+            s.listener = None;
+        }
+        Ok(true)
     }
 
     pub fn grants(&self) -> Vec<String> {
@@ -917,6 +973,14 @@ impl Sessions {
         }
         if !s.workspace_available() {
             return Err(Error::Workspace);
+        }
+        if s.snapshot.mode == AccessMode::Confirm
+            && let Some(d) = &s.durable
+            && !d
+                .index
+                .can_propose(&s.snapshot.workspace_id, &d.identity, &s.cwd)?
+        {
+            return Err(Error::Review);
         }
         let archive = s.archive(Some(request))?;
         let model = Model::resolve(s.snapshot.selection.provider, s.snapshot.selection.model)?;

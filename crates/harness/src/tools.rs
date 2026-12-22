@@ -67,10 +67,15 @@ impl Batch {
                 .map_err(|_| Fault::BadRequest)?,
         );
         if a.mode == AccessMode::Confirm {
-            if !a
-                .index
-                .can_propose(&a.workspace, &a.identity, &config.cwd)
-                .map_err(|_| Fault::Storage)?
+            if (config.model.provider == "mock"
+                && !a
+                    .index
+                    .practice_grant(&a.workspace, &a.identity, &config.cwd)
+                    .map_err(|_| Fault::Storage)?)
+                || !a
+                    .index
+                    .can_propose(&a.workspace, &a.identity, &config.cwd)
+                    .map_err(|_| Fault::Storage)?
             {
                 return Err(Fault::BadRequest);
             }
@@ -140,6 +145,7 @@ impl Batch {
             truncated: None,
             decision: None,
             operation_id: None,
+            file_outcome: None,
         };
         if let Some(index) = &self.index {
             index
@@ -220,6 +226,11 @@ impl Batch {
             }
         }
         if let Some(index) = &self.index {
+            if tool.operation_id.is_some() {
+                tool.file_outcome = index
+                    .file_outcome(&tool.run_id)
+                    .map_err(|_| Fault::Storage)?;
+            }
             index.finish_tool(&tool).map_err(|_| Fault::Storage)?;
             return Ok((Some(tool), body));
         }

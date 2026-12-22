@@ -1,5 +1,4 @@
-//! T07 is limited to new, private practice directories. The harness must also
-//! have a matching creation record and a one-shot approval before committing.
+//! Practice setup and immutable proposals. Replacement is separate from preview.
 use super::*;
 use std::io::Write;
 
@@ -96,18 +95,16 @@ fn normalize(text: &str) -> Result<(String, bool)> {
 pub struct Patch {
     pub path: String,
     pub identity: String,
+    pub parent_identity: String,
     pub before: String,
     pub after: String,
     pub diff: Diff,
     token: String,
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
 }
 
 impl Scope {
     pub fn propose(&self, path: &str, token: &str, old: &str, new: &str) -> Result<Patch> {
-        if !is_practice(&self.root) {
-            return Err(Error::Denied);
-        }
         validate(path, false)?;
         if old.is_empty() {
             return Err(Error::EmptyText);
@@ -148,6 +145,7 @@ impl Scope {
         Ok(Patch {
             path: path.into(),
             identity: doc.identity,
+            parent_identity: doc.parent_identity,
             before: doc.sha256,
             after: hex(&Sha256::digest(&bytes)),
             diff: diff(&before, &after),
@@ -157,12 +155,10 @@ impl Scope {
     }
 
     pub fn revalidate(&self, patch: &Patch) -> Result<()> {
-        if !is_practice(&self.root) {
-            return Err(Error::Denied);
-        }
         let doc = self.read(&patch.path).map_err(|_| Error::Conflict)?;
         if doc.read_token != patch.token
             || doc.identity != patch.identity
+            || doc.parent_identity != patch.parent_identity
             || doc.sha256 != patch.before
         {
             return Err(Error::Conflict);
@@ -171,58 +167,5 @@ impl Scope {
             return Err(Error::Denied);
         }
         Ok(())
-    }
-
-    /// Only called after the serial decision queue has persisted a test intent.
-    pub fn commit_practice(&self, patch: &Patch, op: &str) -> Result<String> {
-        if op.len() != 32 || !op.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Error::InvalidPath);
-        }
-        self.revalidate(patch)?;
-        let target = self.target(&patch.path, false)?;
-        let parent = target.path.parent().ok_or(Error::Denied)?;
-        let temp = parent.join(format!(".xiuer-{op}.tmp"));
-        let permissions = target.file().metadata()?.permissions();
-        let directory = target.handles.iter().rev().nth(1).ok_or(Error::Denied)?;
-        let mut file = platform::stage(directory, &temp)?;
-        let staged = platform::identity(&file)?.0;
-        let stage = (|| {
-            file.write_all(&patch.bytes)?;
-            file.set_permissions(permissions)?;
-            file.sync_all()?;
-            if verify(&file, &temp, false)? != staged {
-                return Err(Error::Conflict);
-            }
-            Ok(())
-        })();
-        drop(file);
-        let path = target.path.clone();
-        // Windows excludes FILE_SHARE_DELETE while checking the file. Keep all
-        // parent handles pinned and release only this leaf before replacement.
-        let mut parents = target.handles;
-        parents.pop();
-        let directory = parents.last().ok_or(Error::Denied)?;
-        let replace = stage.and_then(|_| {
-            self.revalidate(patch)?;
-            if platform::identity(&checked(parents.last(), &temp, false)?)?.0 != staged {
-                return Err(Error::Conflict);
-            }
-            platform::replace(directory, &temp, &path)?;
-            Ok(())
-        });
-        if let Err(error) = replace {
-            if checked(parents.last(), &temp, false)
-                .and_then(|f| Ok(platform::identity(&f)?.0))
-                .is_ok_and(|id| id == staged)
-            {
-                let _ = platform::discard(directory, &temp);
-            }
-            return Err(error);
-        }
-        let result = self.read(&patch.path).map_err(|_| Error::Review)?;
-        if result.sha256 != patch.after || result.identity != staged {
-            return Err(Error::Review);
-        }
-        Ok(result.sha256)
     }
 }

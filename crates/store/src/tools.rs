@@ -17,6 +17,7 @@ pub struct Tool {
     pub truncated: Option<bool>,
     pub decision: Option<String>,
     pub operation_id: Option<String>,
+    pub file_outcome: Option<String>,
 }
 
 impl Index {
@@ -58,11 +59,17 @@ impl Index {
     }
 
     pub fn finish_tool(&self, t: &Tool) -> Result<()> {
-        if self.connection()?.execute(
+        let db = self.connection()?;
+        if db.execute(
             "UPDATE tool_calls SET status=?,result_code=?,elapsed_ms=?,entry_count=?,truncated=?,relative_path=?
              WHERE run_id=? AND call_id=? AND status='running'",
             params![t.status,t.result_code,t.elapsed_ms,t.entry_count,t.truncated,t.path,t.run_id,t.tool_call_id])? != 1 {
-            return Err(Error::Missing);
+            let duplicate:bool=db.query_row(
+              "SELECT EXISTS(SELECT 1 FROM tool_calls t LEFT JOIN approvals a ON t.run_id=a.run_id AND t.call_id=a.call_id
+               WHERE t.run_id=? AND t.call_id=? AND t.name=? AND t.status=? AND t.result_code IS ?
+               AND t.relative_path IS ? AND a.operation_id IS ? AND a.decision IS ?)",
+              params![t.run_id,t.tool_call_id,t.name,t.status,t.result_code,t.path,t.operation_id,t.decision],|r|r.get(0))?;
+            if !duplicate {return Err(Error::Missing);}
         }
         Ok(())
     }
@@ -70,8 +77,8 @@ impl Index {
     pub fn tools(&self, session: &str) -> Result<Vec<Tool>> {
         let db = self.connection()?;
         let mut stmt=db.prepare(
-            "SELECT t.run_id,t.call_id,name,relative_path,status,result_code,elapsed_ms,entry_count,truncated,a.decision,a.operation_id
-            FROM tool_calls t JOIN runs r ON t.run_id=r.id LEFT JOIN approvals a ON a.run_id=t.run_id AND a.call_id=t.call_id WHERE r.session_id=? ORDER BY t.rowid")?;
+            "SELECT t.run_id,t.call_id,name,relative_path,status,result_code,elapsed_ms,entry_count,truncated,a.decision,a.operation_id,f.phase
+            FROM tool_calls t JOIN runs r ON t.run_id=r.id LEFT JOIN approvals a ON a.run_id=t.run_id AND a.call_id=t.call_id LEFT JOIN file_ops f ON f.operation_id=a.operation_id AND f.run_id=t.run_id WHERE r.session_id=? ORDER BY t.rowid")?;
         Ok(stmt
             .query_map([session], |r| {
                 Ok(Tool {
@@ -86,6 +93,7 @@ impl Index {
                     truncated: r.get(8)?,
                     decision: r.get(9)?,
                     operation_id: r.get(10)?,
+                    file_outcome: r.get(11)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)

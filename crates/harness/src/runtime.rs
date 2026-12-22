@@ -50,7 +50,7 @@ pub enum Outcome {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     Started,
-    Tool(xiuer_store::Tool),
+    Tool(Box<xiuer_store::Tool>),
     Approval(Box<crate::Approval>),
     ApprovalClosed { id: String, reason: &'static str },
     Reconciled(crate::FileResult),
@@ -426,11 +426,11 @@ impl Driver {
         let model = config.model;
         // Catch out-of-app key replacement too. The supervisor never retains the key itself.
         let credential_tag = config.key.as_ref().map(|key| self.key_tags.hash_one(key));
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.model != model || w.credential_tag != credential_tag)
-        {
+        if self.worker.as_ref().is_some_and(|w| {
+            w.model != model
+                || w.credential_tag != credential_tag
+                || w.bridge.mode != config.archive.as_ref().map(|a| a.mode).unwrap_or_default()
+        }) {
             self.retire();
         }
         let run_id = id()?;
@@ -608,7 +608,7 @@ impl Driver {
         if let Some(tool) = tool
             && (!job.stopping || job.events.len() < QUEUE - 1)
         {
-            self.progress(Event::Tool(tool))?;
+            self.progress(Event::Tool(Box::new(tool)))?;
         }
         let w = self.worker.as_mut().ok_or(Fault::Protocol)?;
         let body = if self.job.as_ref().is_some_and(|j| j.stopping) {
@@ -634,7 +634,7 @@ impl Driver {
                     } else {
                         None
                     };
-                    self.progress(Event::Tool(tool))?;
+                    self.progress(Event::Tool(Box::new(tool)))?;
                     if let Some(view) = approval {
                         self.progress(Event::Approval(Box::new(view)))?;
                     }
@@ -670,7 +670,7 @@ impl Driver {
             }
             for tool in job.tools.interrupt() {
                 if job.events.len() < QUEUE - 1 {
-                    let _ = job.events.try_send(Event::Tool(tool));
+                    let _ = job.events.try_send(Event::Tool(Box::new(tool)));
                 }
             }
             let _ = job.events.try_send(Event::Finished(outcome));

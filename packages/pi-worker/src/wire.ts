@@ -46,6 +46,7 @@ export async function* hostFrames(input: AsyncIterable<Buffer>): AsyncGenerator<
   let next = 1;
   let first: HostFrame | undefined;
   let previous: Buffer | undefined;
+  let verified: { run: string; call: unknown; operation: unknown; digest: unknown } | undefined;
   for await (const chunk of input) {
     let from = 0;
     while (from < chunk.length) {
@@ -70,6 +71,19 @@ export async function* hostFrames(input: AsyncIterable<Buffer>): AsyncGenerator<
         invalid();
       }
       previous = Buffer.from(bytes);
+      // A retransmission with a new transport sequence must not settle a tool
+      // twice. Keep only the one successful patch receipt for this run.
+      if (frame.kind === "run.start") verified = undefined;
+      if (frame.kind === "tool.result" && frame.body.name === "workspace_patch" && frame.body.ok) {
+        const result = frame.body.result as { operationId: string; sha256: string };
+        if (!frame.runId) invalid();
+        if (verified) {
+          if (frame.runId !== verified.run || frame.body.toolCallId !== verified.call ||
+            result.operationId !== verified.operation || result.sha256 !== verified.digest) invalid();
+          continue;
+        }
+        verified = { run: frame.runId, call: frame.body.toolCallId, operation: result.operationId, digest: result.sha256 };
+      }
       yield frame;
     }
   }

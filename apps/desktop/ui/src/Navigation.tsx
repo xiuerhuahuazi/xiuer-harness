@@ -48,6 +48,7 @@ export function Navigation({
             <div className="project">
               <Icon name="folder" />
               <strong className="truncate" title={project.path}>{project.name}</strong>
+              {local?.reviews.some(item => item.workspaceId === project.id) && <span className="review-tag">待复核</span>}
               <button className="icon-button" aria-label={`在 ${project.name} 新建会话`}
                 title="在此项目新建会话" onClick={() => create(project.id)}>
                 <Icon name="add" size={17} />

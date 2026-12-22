@@ -1,6 +1,8 @@
 //! Model paths remain relative to a root identity checked on every call.
-//! Only a separate, Rust-created temporary practice project can accept patches.
+//! The supervisor grants per-run patch access and owns the durable operation log.
 mod patch;
+mod replacement;
+pub use replacement::{Evidence, Observation, stage_name};
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod platform;
@@ -247,6 +249,8 @@ pub struct Document {
     bom: bool,
     #[serde(skip)]
     readonly: bool,
+    #[serde(skip)]
+    parent_identity: String,
 }
 
 pub struct Scope {
@@ -260,6 +264,9 @@ struct Target {
     handles: Vec<File>,
 }
 impl Target {
+    fn parent(&self) -> Result<&File> {
+        self.handles.iter().rev().nth(1).ok_or(Error::Denied)
+    }
     fn file(&self) -> &File {
         self.handles.last().expect("root is always present")
     }
@@ -425,6 +432,7 @@ impl Scope {
             read_token,
             identity: id,
             readonly: before.permissions().readonly(),
+            parent_identity: platform::identity(t.parent()?)?.0,
             bom: bytes.starts_with(b"\xef\xbb\xbf"),
         })
     }

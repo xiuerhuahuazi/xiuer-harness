@@ -1286,3 +1286,105 @@ fn t07_real_sdk_approval_reject_leave_stop_conflict_and_recovery() {
             .contains("readToken")
     );
 }
+
+#[test]
+fn t08_ordinary_access_requires_a_real_grant_and_confirm_does_not_survive_restart() {
+    let data = Sandbox::new();
+    let project = Sandbox::new();
+    let host = data.open();
+    let (root, identity) = xiuer_harness::selection(&project.0, &data.0).unwrap();
+    let workspace = host.index.remember("normal", &root, "normal").unwrap();
+    let model = xiuer_harness::provider::QWEN;
+    let session = host
+        .sessions
+        .open_model(&workspace, root.clone(), model)
+        .unwrap()
+        .session_id;
+    let configure = || {
+        host.sessions
+            .configure(&host.harness, &session, "confirm", model.model)
+    };
+    assert!(configure().is_err());
+    host.index.authorize(&workspace, &identity).unwrap();
+    let fixture = Model::resolve("mock", "sdk-fixture").unwrap();
+    let other = host
+        .sessions
+        .open_model(&workspace, root, fixture)
+        .unwrap()
+        .session_id;
+    assert!(
+        host.sessions
+            .configure(&host.harness, &other, "confirm", fixture.model)
+            .is_err()
+    );
+    assert_eq!(
+        configure().unwrap().mode,
+        xiuer_harness::AccessMode::Confirm
+    );
+    drop(host);
+    let host = data.open();
+    assert_eq!(
+        host.sessions.snapshot(&session).unwrap().mode,
+        xiuer_harness::AccessMode::Read
+    );
+    assert!(host.index.reviews().unwrap().is_empty());
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a20_native_review_preserves_the_file_and_resets_all_sessions_to_read() {
+    let data = Sandbox::new();
+    let host = data.open();
+    let practice = host.index.practice("project").unwrap();
+    let project = Sandbox(practice.root);
+    let file = project.0.join("README.md");
+    let original = fs::read(&file).unwrap();
+    #[cfg(windows)]
+    fs::write(project.0.join("README.md:example"), "test").unwrap();
+    #[cfg(target_os = "macos")]
+    assert!(
+        Command::new("/usr/bin/xattr")
+            .args(["-w", "test.xiuer", "test"])
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let model = Model::resolve("mock", "sdk-fixture").unwrap();
+    let book = &host.sessions;
+    let runtime = &host.harness;
+    let open = || {
+        let s = book
+            .open_model(&practice.id, project.0.clone(), model)
+            .unwrap()
+            .session_id;
+        book.configure(runtime, &s, "confirm", model.model).unwrap();
+        s
+    };
+    let (id, other) = (open(), open());
+    book.start(runtime, &id, "review", PRACTICE).unwrap();
+    let pending = wait_for_session(book, &id, "awaiting_approval");
+    assert!(runtime.decide_approval("main", &pending.pending_approval.unwrap().approval_id, true));
+    let view = wait_for_session(book, &id, "completed");
+    assert_eq!(view.file_outcome.as_deref(), Some("needs_review"));
+    assert_eq!(view.mode, xiuer_harness::AccessMode::Read);
+    let ticket = host.index.reviews().unwrap().pop().unwrap();
+    assert!(!book.acknowledge(runtime, &ticket, false).unwrap());
+    assert!(matches!(
+        book.start(runtime, &other, "blocked", PRACTICE),
+        Err(SessionError::Review)
+    ));
+    assert!(matches!(book.prepare_clear(&id), Err(SessionError::Review)));
+    assert!(book.acknowledge(runtime, &ticket, true).unwrap());
+    assert_eq!(
+        book.snapshot(&other).unwrap().mode,
+        xiuer_harness::AccessMode::Read
+    );
+    assert_eq!(
+        book.snapshot(&id).unwrap().file_outcome.as_deref(),
+        Some("acknowledged")
+    );
+    assert!(book.prepare_clear(&id).is_ok());
+    assert_eq!(fs::read(file).unwrap(), original);
+    assert!(host.index.reviews().unwrap().is_empty());
+}

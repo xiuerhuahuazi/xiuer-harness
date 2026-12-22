@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { RecoveryNotice } from "./RecoveryNotice";
 import { ApprovalPanel } from "./ApprovalPanel";
 import { Conversation } from "./Conversation";
 import { Icon } from "./Icon";
@@ -87,7 +88,7 @@ export function App({ workbench, platform, desktopWindow }: {
       collapse={() => modal === "navigation" ? close() : setCollapsed(true)} />
   );
   const panel = approval && local ? <ApprovalPanel key={approval.approvalId} item={approval}
-    project={project?.name ?? "审批练习项目"} decide={local.approval} close={() => setDetails(false)}
+    project={project?.name ?? "项目"} directory={project?.practice ? undefined : project?.path} decide={local.approval} close={() => setDetails(false)}
     dragRegion={mac ? "deep" : undefined} stop={stop} /> : (
     <Details session={session} project={project?.name ?? "尚未选择"} path={project?.path} readable={project?.readable}
       local={!!local} close={() => setDetails(false)}
@@ -123,6 +124,7 @@ export function App({ workbench, platform, desktopWindow }: {
           {!modalOpen && controls}
         </header>
         <div className="session-view">
+          {local && <RecoveryNotice local={local} session={session} playing={playing} />}
           {local?.error && <div className="notice" role="alert">
             {local.error}<button onClick={online ? settings : local.reconnect}>{online ? "打开设置" : "重新同步"}</button>
           </div>}
@@ -144,8 +146,10 @@ export function App({ workbench, platform, desktopWindow }: {
               details={() => setDetails(true)} settings={settings} />
           )}
           <footer>{online ? (local?.allowed ? "发送至 OpenAI · 可能计费" : "尚未允许向 OpenAI 发送对话")
+            : local?.reviews.some(r => r.workspaceId === session.projectId) ? "该项目有待复核的文件，当前只读"
             : session.practice ? (session.mode === "confirm" ? "临时练习 · 每次修改需你确认，单轮最多写入一次" : "临时练习 · 点击「只读」可切换至逐次确认")
-            : ollama ? (project?.readable ? "本机 Ollama · 只读项目，读取结果可能保存在本机历史中" : "本机 Ollama · 未授权读取项目文件")
+            : session.mode === "confirm" ? "本机 Ollama · 每次修改需单独批准，单轮最多写入一次"
+            : ollama ? (project?.readable ? "本机 Ollama · 当前只读，读取结果可能保存在本机历史中" : "本机 Ollama · 未授权读取项目文件")
             : local ? "离线模拟 · 历史仅保存在本机，不读取项目文件" : "仅使用示例数据，刷新或退出后清空会话"}</footer>
         </div>
         {details && !drawer && panel}

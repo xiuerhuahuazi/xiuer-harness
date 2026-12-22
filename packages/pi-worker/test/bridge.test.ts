@@ -34,7 +34,7 @@ test("the shared examples agree with v1, sender direction and SDK version", () =
       }
     }
   }
-  assert.deepEqual({ valid, invalid }, { valid: 138, invalid: 20 });
+  assert.deepEqual({ valid, invalid }, { valid: 153, invalid: 22 });
 });
 
 const opening = JSON.stringify({
@@ -72,4 +72,18 @@ test("bad, incomplete and oversized input terminates the mock control stream", a
   await assert.rejects(decode(Buffer.from(opening)));
   await assert.rejects(decode(Buffer.from([255, 10])));
   await assert.rejects(decode(Buffer.alloc(2 * 1024 * 1024, 32), Buffer.from("  ")));
+});
+
+test("A21 an exact write receipt with another sequence settles once, conflicting receipts fail", async () => {
+  const write = { ...JSON.parse(start), seq: 3, kind: "tool.result",
+    body: { name: "workspace_patch", toolCallId: "call", ok: true,
+      result: { operationId: "operation", sha256: "a".repeat(64), verified: true } } };
+  const replay = { ...write, seq: 4 };
+  const send = (last: typeof replay) => decode(Buffer.from(
+    [opening, start, JSON.stringify(write), JSON.stringify(last), ""].join("\n")));
+  assert.equal((await send(replay)).length, 3);
+  for (const change of [{ operationId: "other" }, { sha256: "b".repeat(64) }]) {
+    await assert.rejects(send({ ...replay, body: { ...write.body, result: { ...write.body.result, ...change } } }));
+  }
+  await assert.rejects(send({ ...replay, body: { ...write.body, toolCallId: "another" } }));
 });

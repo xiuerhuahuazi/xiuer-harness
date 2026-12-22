@@ -201,7 +201,12 @@ impl Review {
             .ok_or(Fault::Protocol)?;
         let operation = id()?;
         self.index
-            .resolve(&p.view.approval_id, &self.run, "approved", Some(&operation))
+            .resolve(
+                &p.view.approval_id,
+                &self.run,
+                "approved",
+                Some((&operation, &p.patch)),
+            )
             .map_err(|_| Fault::Storage)?;
         self.checks = never();
         let p = self.pending.take().unwrap();
@@ -231,7 +236,11 @@ impl Review {
             call,
         } = commit;
         let path = patch.path.clone();
-        let result = scope.commit_practice(&patch, &operation);
+        let result = scope.commit(&patch, &operation, |identity| {
+            self.index
+                .staged(&operation, identity)
+                .map_err(|_| Error::Io)
+        });
         let outcome = match result {
             Ok(_) => "verified",
             Err(Error::Review) => "needs_review",
@@ -288,6 +297,25 @@ mod tests {
             let scope = Arc::new(Scope::new(&project.root, &project.identity, "w", "r").unwrap());
             let token = scope.read("README.md").unwrap().read_token;
             let args = json!({"path":"README.md","readToken":token,"oldText":"npm start","newText":"npm run dev"});
+            index
+                .start_tool(
+                    &xiuer_store::Tool {
+                        run_id: "r".into(),
+                        tool_call_id: "one".into(),
+                        name: "workspace_patch".into(),
+                        path: Some("README.md".into()),
+                        status: "running".into(),
+                        result_code: None,
+                        elapsed_ms: None,
+                        entry_count: None,
+                        truncated: None,
+                        decision: None,
+                        operation_id: None,
+                        file_outcome: None,
+                    },
+                    &args.to_string(),
+                )
+                .unwrap();
             let review = Review::new(index, "w".into(), "r", scope);
             Self {
                 review,
@@ -350,7 +378,10 @@ mod tests {
         assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(()));
         assert!(!r.accepts("main", &id, Instant::now()));
         assert!(r.begin().is_err());
-        assert_eq!(r.index.file_outcome("r").unwrap(), None);
+        assert_eq!(
+            r.index.file_outcome("r").unwrap().as_deref(),
+            Some("unchanged")
+        );
         assert_eq!(f.text(), "## 启动\nnpm start\n");
     }
 

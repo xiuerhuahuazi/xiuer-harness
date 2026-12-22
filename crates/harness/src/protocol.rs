@@ -34,7 +34,7 @@ pub struct Bridge {
     pub truncated: bool,
     expected_pi: Option<String>,
     resume: bool,
-    mode: AccessMode,
+    pub(crate) mode: AccessMode,
     model: Model,
     session: String,
     phase: Phase,

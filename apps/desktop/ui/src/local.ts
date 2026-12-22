@@ -1,9 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { draftError, type Approval, type FileOutcome, type Mode, type Message, type Project, type Providers, type RunState, type Selection, type Session, type ToolCall, type Workbench } from "./workbench";
+import { draftError, type Approval, type ReviewNotice, type FileOutcome, type Mode, type Message, type Project, type Providers, type RunState, type Selection, type Session, type ToolCall, type Workbench } from "./workbench";
 
 type Workspace = { workspaceId: string; name: string; displayPath: string; readable?: boolean; practice?: boolean; mode: "read" };
-type Index = { historyPath?: string; projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
+type Index = { reviews?: ReviewNotice[]; historyPath?: string; projects: Workspace[]; sessionIds: string[]; activeSessionId: string | null; available: boolean;
   defaultModel: Selection; grants: string[] };
 export type Snapshot = Selection & {
   sessionId: string; workspaceId: string; revision: number; title: string;
@@ -34,6 +34,7 @@ async function request<T>(command: string, fields: object = {}): Promise<T> {
 }
 
 export const nativeBridge = {
+  acknowledge: (operationId: string) => request<{ acknowledged: boolean }>("recovery.acknowledge", { operationId }),
   clear: (sessionId: string) => request<{ cleared: boolean }>("session.clear", { sessionId }),
   list: () => request<Index>("workspace.list"),
   pick: (temporary: boolean) => request<Workspace | null>(temporary ? "workspace.temporary" : "workspace.pick"),
@@ -90,6 +91,7 @@ export function advance(view: Snapshot, change: Change): Snapshot | null {
   }
   if (change.type === "file.reconciled") {
     return { ...view, revision, fileOutcome: change.data.fileOutcome,
+      ...(change.data.fileOutcome === "needs_review" && { mode: "read" as const }),
       run: { ...view.run, state: view.run.stopRequested ? "cancelling" : "running" } };
   }
   if (change.type === "tool.changed") {
@@ -124,6 +126,7 @@ export class LocalClient {
   private providers?: Providers;
   private historyPath?: string;
   private grants: string[] = [];
+  private reviews: ReviewNotice[] = [];
   private defaultModel?: Selection;
   private updating = false;
   private views = new Map<string, Snapshot>();
@@ -164,6 +167,7 @@ export class LocalClient {
     const sessions: Session[] = Array.from(this.views.values(), view => ({
       id: view.sessionId, projectId: view.workspaceId, title: view.title,
       selection: { provider: view.provider, model: view.model },
+      readable: this.projects.some(p => p.id === view.workspaceId && p.readable),
       mode: view.mode, practice: this.projects.some(p => p.id === view.workspaceId && p.practice),
       pendingApproval: view.pendingApproval, fileOutcome: view.fileOutcome,
       historyTruncated: view.historyTruncated, historyError: view.historyError,
@@ -175,7 +179,7 @@ export class LocalClient {
     const playing = Array.from(this.views.values()).find(active)?.sessionId;
     return {
       projects: this.projects, sessions, session, playing,
-      suggestions: session.mode === "confirm"
+      suggestions: session.practice && session.mode === "confirm"
         ? [session.selection?.provider === "ollama" ? { ...practiceEdit, prompt: practicePrompt } : practiceEdit]
         : session.selection?.model === "fixture-v1" ? suggestions
         : session.selection?.provider === "ollama" && this.projects.some(p => p.id === session.projectId && p.readable)
@@ -186,6 +190,7 @@ export class LocalClient {
       submit: () => { void this.submit(session); },
       stop: () => { void this.stop(session); },
       local: {
+        reviews: this.reviews, acknowledge: id => this.acknowledge(id),
         clear: () => this.clear(session.id), historyPath: this.historyPath,
         providers: this.providers, allowed: this.grants.includes(session.projectId), updating: this.updating,
         refreshProviders: () => { void this.updateProviders(); },
@@ -209,6 +214,33 @@ export class LocalClient {
         sending: this.sending, loading: this.loading, available: this.available, error: this.error,
       },
     };
+  }
+
+  private async refreshReviews() {
+    this.reviews = (await this.api.list()).reviews ?? [];
+    this.emit();
+    for (const [id, view] of this.views) {
+      if (view.mode === "confirm" && !this.state.playing && this.reviews.some(r => r.workspaceId === view.workspaceId)) {
+        await this.connect(id, await this.api.configure(id, view.model, "read"));
+      }
+    }
+  }
+
+  private async acknowledge(operation: string) {
+    const ticket = this.reviews.find(r => r.operationId === operation);
+    if (!ticket || this.updating || this.loading || this.sending || this.state.playing) return;
+    this.updating = true;
+    this.error = undefined;
+    this.emit();
+    try {
+      if ((await this.api.acknowledge(operation)).acknowledged) {
+        await this.refreshReviews();
+        for (const [id, view] of this.views) {
+          if (view.workspaceId === ticket.workspaceId) await this.connect(id);
+        }
+      }
+    } catch (error) { this.report(error); }
+    finally { this.updating = false; this.emit(); }
   }
 
   private forget(id: string) {
@@ -301,6 +333,7 @@ export class LocalClient {
       const index = await this.api.list();
       if (restoration !== this.restoration) return;
       this.historyPath = index.historyPath;
+      this.reviews = index.reviews ?? [];
       for (const id of this.views.keys()) if (!index.sessionIds.includes(id)) this.forget(id);
       this.grants = index.grants;
       this.defaultModel = index.defaultModel;
@@ -349,6 +382,9 @@ export class LocalClient {
           } else if (current !== next) {
             this.views.set(id, next);
             this.emit();
+            if (next.fileOutcome === "needs_review" && !active(next)) {
+              void this.refreshReviews().catch(e => this.report(e));
+            }
           }
         });
         return;
@@ -365,7 +401,10 @@ export class LocalClient {
     if (!id || this.loading) return;
     try {
       const current = await this.api.snapshot(id);
-      if (current.revision > this.views.get(id)!.revision) await this.connect(id, current);
+      if (current.revision > this.views.get(id)!.revision) {
+        await this.connect(id, current);
+        if (current.fileOutcome === "needs_review") await this.refreshReviews();
+      }
     } catch (error) { this.report(error); }
   }
 

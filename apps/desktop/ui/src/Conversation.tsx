@@ -25,6 +25,8 @@ export function Conversation({
   const online = session.selection?.provider === "openai";
   const ollama = session.selection?.provider === "ollama";
   const locked = !!(session.historyError || session.workspaceAvailable === false || playing || local?.sending || local?.loading || local?.updating || (online && !local?.allowed));
+  const readable = local && (session.practice || (session.readable && (online || ollama)));
+  const blocked = local?.reviews.some(r => r.workspaceId === session.projectId);
   const stopTitle = online || ollama || session.practice ? "停止任务" : "停止模拟";
   const composing = useRef(false);
 
@@ -77,7 +79,10 @@ export function Conversation({
               </Fragment>
             ))}
             {session.fileOutcome === "verified" && <div className="file-verified" role="status"><Icon name="shield" size={16} />改动已写入，磁盘核验通过</div>}
-            {session.fileOutcome === "needs_review" && <div className="history-warning" role="alert">文件结果待核对，已停用修改。</div>}
+            {session.fileOutcome === "target_present" && <p className="file-verified">重启核对后，目标内容已存在。未重新写入。</p>}
+            {session.fileOutcome === "original_present" && <p className="file-verified">重启核对后，文件仍为原版本。</p>}
+            {session.fileOutcome === "acknowledged" && <p className="file-verified">已保留现状并结束复核。</p>}
+            {session.fileOutcome === "needs_review" && !blocked && <div className="history-warning" role="alert">文件结果待核对。请重启应用以检查磁盘状态。</div>}
             {active && <p className="progress" role="status">{local ? runLabel(session.run, session.selection?.provider) : "正在模拟回复…"}</p>}
             {!active && session.run?.reason && <div className="outcome" role="status">
               {session.run.reason}
@@ -126,10 +131,10 @@ export function Conversation({
             <button className="mode" onClick={local ? settings : details} title={local ? "模型与授权" : "查看会话详情"}>
               <Icon name={ollama ? "laptop" : "layers"} size={17} />{modelLabel(session.selection)}{local && <Icon name="down" size={13} />}
             </button>
-            {local && session.practice && session.selection?.model !== "fixture-v1"
+            {local && readable && session.selection?.model !== "fixture-v1"
               ? <button type="button" className="mode access-mode" aria-pressed={session.mode === "confirm"}
-                disabled={!!(playing || local.updating || local.loading || local.sending || session.workspaceAvailable === false)}
-                title={session.mode === "confirm" ? "切换到只读" : "切换到逐次确认"}
+                disabled={!!(playing || local.updating || local.loading || local.sending || session.workspaceAvailable === false || (blocked && session.mode !== "confirm"))}
+                title={session.mode === "confirm" ? "切换到只读" : blocked ? "项目待复核，暂时只读" : "切换到逐次确认"}
                 onClick={() => local.mode(session.mode === "confirm" ? "read" : "confirm")}>
                 <Icon name="shield" size={16} />{session.mode === "confirm" ? "逐次确认" : "只读"}
               </button>

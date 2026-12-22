@@ -128,3 +128,75 @@ pub fn discard(parent: &File, path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+// Only ordinary, reproducible access metadata is supported. Never replace an
+// ACL, a resource fork or a user attribute with a plain file.
+pub fn access(file: &File) -> io::Result<Vec<u8>> {
+    let m = file.metadata()?;
+    if m.mode() & 0o7000 != 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    #[cfg(target_os = "macos")]
+    plain_mac_file(file)?;
+    Ok(format!("{}:{}:{}", m.uid(), m.gid(), m.mode() & 0o777).into_bytes())
+}
+
+#[cfg(target_os = "macos")]
+fn plain_mac_file(file: &File) -> io::Result<()> {
+    use std::os::macos::fs::MetadataExt as MacMetadata;
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+        fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+    }
+    if file.metadata()?.st_flags() != 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let fd = file.as_raw_fd();
+    // SAFETY: fd remains live. A returned ACL is owned and freed exactly once.
+    let acl = unsafe { acl_get_fd_np(fd, 0x100) }; // ACL_TYPE_EXTENDED
+    if !acl.is_null() {
+        unsafe {
+            acl_free(acl);
+        }
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(libc::ENOENT) {
+        return Err(error);
+    }
+    let mut names = [0u8; 4096];
+    // SAFETY: the array is writable for names.len() bytes.
+    let size = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len(), 0) };
+    if size < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Gatekeeper manages provenance on newly created files. Never copy it.
+    if names[..size as usize]
+        .split(|b| *b == 0)
+        .any(|n| !n.is_empty() && n != b"com.apple.provenance")
+    {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(())
+}
+
+pub fn pin(file: &File, parent: &File, path: &Path) -> io::Result<File> {
+    // Directory rename permission alone must never bypass the file's write permission.
+    let name = leaf(path)?;
+    let flags = libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOFOLLOW;
+    // SAFETY: name is NUL terminated. No create/truncate flags are passed.
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new owned descriptor.
+    let held = unsafe { File::from_raw_fd(fd) };
+    if identity(&held)? != identity(file)? {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    held.try_lock().map_err(io::Error::from)?;
+    Ok(held)
+}
+pub fn sync_parent(parent: &File) -> io::Result<()> {
+    parent.sync_all()
+}

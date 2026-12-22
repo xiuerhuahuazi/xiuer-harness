@@ -34,6 +34,7 @@ function bridge(overrides: Partial<typeof nativeBridge>): typeof nativeBridge {
     async decide() { throw new Error("unexpected consent"); },
     async clear() { throw new Error("unexpected clear"); },
     async pick() { return null; },
+    async acknowledge() { throw new Error("unexpected review"); },
     async practice() { throw new Error("unexpected practice project"); },
     async focus() { return null; },
     async approval() { throw new Error("unexpected decision"); },
@@ -375,4 +376,46 @@ test("A15 leaving invalidates the old panel before a new session is shown", asyn
   assert.equal(client.snapshot().session.id, "b");
   assert.equal(await current.local!.approval("decision", "approve"), false);
   assert.deepEqual(decisions, []);
+});
+
+test("T08 an authorized local model can request confirmation without suggesting a practice edit on a real project", async () => {
+  const selected = { provider: "ollama", model: "qwen3-8b:latest" } as const;
+  const client = new LocalClient(bridge({
+    async list() { return { projects: [{...project, readable: true}], sessionIds: ["a"], activeSessionId: null, available: true, defaultModel, grants: [] }; },
+    async snapshot() { return { ...blank, ...selected, mode: "read" }; },
+    async configure(id, model, mode) { assert.equal(id, "a"); assert.equal(model, selected.model); return { ...blank, ...selected, mode }; },
+  }));
+  await client.restore();
+  const html = () => renderToStaticMarkup(<App platform="Win32" workbench={client.snapshot()} />);
+  assert.match(html(), /access-mode" aria-pressed="false"/);
+  await client.choose(client.snapshot().session, selected, "confirm");
+  assert.match(html(), /access-mode" aria-pressed="true".*逐次确认.*每次修改需单独批准/);
+  assert.doesNotMatch(html(), /修改启动命令|npm start/);
+  for (const outcome of ["target_present", "original_present", "acknowledged"] as const) {
+    const record = renderToStaticMarkup(<ToolCards tools={[{...patch, status: "interrupted", fileOutcome: outcome, operationId: "operation" }]} />);
+    assert.match(record, /操作编号 operation/);
+    assert.doesNotMatch(record, /已批准 · 写入已核验|进行中/);
+  }
+});
+
+test("A20 review spans sessions, cancellation keeps the barrier, confirmation only sends the operation ID", async () => {
+  const ticket = { sessionId: "b", workspaceId: "example", root: "demo", path: "file.txt", reason: "EDITED", operationId: "op", checkedAt: "test" };
+  const calls: string[][] = [];
+  const client = new LocalClient(bridge({
+    async list() { return { projects: [{...project, readable: true}], sessionIds: ["a", "b"], activeSessionId: null, available: true,
+      defaultModel, grants: [], reviews: calls.length < 2 ? [ticket] : [] }; },
+    async snapshot(id) { return { ...blank, sessionId: id, provider: "ollama", model: "qwen3-8b:latest", mode: "read" }; },
+    async acknowledge(...args) { calls.push(args); return { acknowledged: calls.length === 2 }; },
+  }));
+  await client.restore();
+  const html = () => renderToStaticMarkup(<App platform="MacIntel" workbench={client.snapshot()} />);
+  assert.match(html(), /项目暂时只读.*file.txt.*修改前后版本.*保留现状并结束复核.*access-mode"[^>]+disabled/);
+  client.snapshot().edit("保留草稿");
+  await client.snapshot().local!.acknowledge("unknown");
+  await client.snapshot().local!.acknowledge("op");
+  assert.match(html(), /项目暂时只读/);
+  await client.snapshot().local!.acknowledge("op");
+  assert.doesNotMatch(html(), /待复核|结束复核/);
+  assert.equal(client.snapshot().session.draft, "保留草稿");
+  assert.deepEqual(calls, [["op"], ["op"]]);
 });

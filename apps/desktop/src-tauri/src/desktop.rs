@@ -68,6 +68,8 @@ enum Request {
     Temporary {},
     #[serde(rename = "workspace.practice")]
     Practice {},
+    #[serde(rename = "recovery.acknowledge")]
+    Acknowledge { operation_id: String },
     #[serde(rename = "approval.decide")]
     Approval {
         approval_id: String,
@@ -217,7 +219,7 @@ async fn pick(window: &WebviewWindow) -> Result<Option<(std::path::PathBuf, Stri
     let display = path.to_str().ok_or(Error::BadRequest)?;
     let allow = "允许只读";
     let explanation = format!(
-        "{}\n\n发送任务后，所选模型可列出目录、读取文本，不能修改文件。\
+        "{}\n\n发送任务后，所选模型可列出目录、读取文本，默认不能修改文件。只有另行开启逐次确认并批准具体差异后，才会尝试修改。\
          文件名过滤无法识别普通文本中的所有秘密。读取结果可能保存在本机会话历史中。\
          \n\n应用会记住这个文件夹的只读授权。使用在线模型还需单独允许发送。",
         display.trim_start_matches(r"\\?\")
@@ -283,6 +285,7 @@ impl DesktopRuntime {
         match request {
             Request::List {} => Ok(json!({
                 "projects": self.projects,
+                "reviews": self.index.reviews()?,
                 "historyPath": self.index.root(),
                 "sessionIds": sessions.list(),
                 "activeSessionId": sessions.active(),
@@ -400,7 +403,8 @@ impl DesktopRuntime {
                 &session_id,
                 &run_id
             )?)),
-            Request::Practice {}
+            Request::Acknowledge { .. }
+            | Request::Practice {}
             | Request::Pick {}
             | Request::Temporary {}
             | Request::Credentials { .. } => Err(Error::BadRequest),
@@ -441,6 +445,44 @@ fn snapshot(view: Snapshot) -> Value {
     let mut data = json!(view);
     data["status"] = json!(view.run.as_ref().map_or("idle", |r| r.state));
     data
+}
+
+async fn acknowledge(window: &WebviewWindow, operation: &str) -> Result<Value, Error> {
+    let state = window.state::<Host>();
+    let ticket = {
+        let guard = state.lock().unwrap();
+        let host = guard.as_ref().ok_or(Error::Unavailable)?;
+        if host.sessions.active().is_some() {
+            return Err(Error::Busy);
+        }
+        host.index
+            .reviews()?
+            .into_iter()
+            .find(|v| v.operation_id == operation)
+            .ok_or(Error::BadRequest)?
+    };
+    let reason = match ticket.reason.as_str() {
+        "EDITED" => "文件内容与修改前后版本均不符。",
+        "IDENTITY" => "目录或文件身份发生变化。",
+        "UNAVAILABLE" => "无法读取原文件，可能已移动、删除或被锁定。",
+        "STAGE" => "无法确认暂存文件的归属，已保留该文件。",
+        "INCOMPLETE" => "旧记录缺少完整的文件证据。",
+        _ => "无法核验写入结果或文件权限。",
+    };
+    let keep = "保留现状并结束复核";
+    let result=AsyncMessageDialog::new().set_parent(window)
+        .set_title("确认已检查当前文件？")
+        .set_description(format!("项目　{}\n文件　{}\n操作　{}\n\n{}\n\n确认后仅记录决定，保留当前文件和历史，不会重写、恢复或删除文件。",
+            ticket.root.trim_start_matches(r"\\?\"),ticket.path.as_deref().unwrap_or("路径未知"),ticket.operation_id,reason))
+        .set_buttons(MessageButtons::OkCancelCustom("取消".into(),keep.into()))
+        .show().await;
+    let guard = state.lock().unwrap();
+    let host = guard.as_ref().ok_or(Error::Unavailable)?;
+    let confirmed = result == MessageDialogResult::Custom(keep.into());
+    let acknowledged = host
+        .sessions
+        .acknowledge(&host.harness, &ticket, confirmed)?;
+    Ok(json!({"acknowledged":acknowledged}))
 }
 
 async fn clear_session(window: &WebviewWindow, id: &str) -> Result<Value, Error> {
@@ -566,6 +608,9 @@ async fn workbench(window: WebviewWindow, request: Value) -> Value {
     let Ok(request) = serde_json::from_value::<Request>(request) else {
         return response(Err(Error::BadRequest));
     };
+    if let Request::Acknowledge { operation_id } = request {
+        return response(acknowledge(&window, &operation_id).await);
+    }
     if let Request::Clear { session_id } = request {
         return response(clear_session(&window, &session_id).await);
     }
@@ -699,6 +744,9 @@ mod tests {
     fn incoming_requests_cannot_choose_paths_or_override_window_identity() {
         for request in [
             json!({"command":"workspace.pick","path":"arbitrary"}),
+            json!({"command":"recovery.acknowledge","operationId":"op","confirmed":true}),
+            json!({"command":"recovery.acknowledge","operationId":"op","path":"other"}),
+            json!({"command":"recovery.acknowledge","operationId":"op","decision":"restore"}),
             json!({"command":"workspace.practice","path":"arbitrary"}),
             json!({"command":"approval.decide","approvalId":"a","decision":"approve","path":"x"}),
             json!({"command":"approval.decide","approvalId":"a","decision":"approve","newText":"x"}),

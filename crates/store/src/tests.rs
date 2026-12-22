@@ -235,6 +235,7 @@ fn upgrading_v1_preserves_ungranted_projects_and_interrupts_unfinished_tools() {
         truncated: None,
         decision: None,
         operation_id: None,
+        file_outcome: None,
     };
     index.start_tool(&tool, "filtered").unwrap();
     assert!(index.start_tool(&tool, "filtered").is_err());
@@ -272,7 +273,8 @@ fn t06_tool_history_survives_upgrade_and_a_picker_is_not_a_practice_grant() {
     drop(index);
     for _ in 0..2 {
         let index = dir.open();
-        assert!(!index.can_propose("picked", &key, &root).unwrap());
+        assert!(!index.practice_grant("picked", &key, &root).unwrap());
+        assert!(index.can_propose("picked", &key, &root).unwrap());
         assert!(index.can_read("picked", &key).unwrap());
         let tools = index.tools(A).unwrap();
         assert_eq!(tools.len(), 2);
@@ -299,19 +301,25 @@ fn restart_revokes_pending_approvals_and_blocks_unverified_intents_without_repla
         .unwrap();
     index.ask("pending", "run", "first", &patch, 1).unwrap();
     index.ask("granted", "run", "second", &patch, 2).unwrap();
+    // Simulate a pre-T08 index, which has no staging or path evidence.
     index
-        .resolve("granted", "run", "approved", Some("operation"))
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "UPDATE approvals SET decision='approved',operation_id='operation' WHERE id='granted';
+        INSERT INTO file_ops VALUES('operation','run','intent',NULL);",
+        )
         .unwrap();
     assert!(
         index
-            .resolve("granted", "run", "approved", Some("duplicate"))
+            .resolve("granted", "run", "approved", Some(("duplicate", &patch)))
             .is_err()
     );
     let file = index.root.join("index.sqlite3");
     drop(index);
     let index = dir.open();
     assert_eq!(
-        index.resolve("pending", "run", "approved", Some("late")),
+        index.resolve("pending", "run", "approved", Some(("late", &patch))),
         Err(Error::Missing)
     );
     assert_eq!(

@@ -453,3 +453,19 @@ dialog.right:has(.approval) { width: min(440px, 100vw); }
 .approval-actions [data-decision="approve"] { background: var(--accent); color: var(--canvas); }
 .approval-actions button:disabled { opacity: .5; cursor: default; }
 .approval-actions button:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--accent); }
+
+.recovery {
+  display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px 12px;
+  margin: 14px 22px 0; padding: 13px 15px; max-height: 38%; overflow: auto;
+  background: var(--rail); border: 1px solid var(--border); border-radius: 12px; font-size: 13px;
+}
+.recovery > svg { margin-top: 2px; color: var(--error); }
+.recovery > div { flex: 1 1 205px; min-width: 0; overflow-wrap: anywhere; }
+.recovery p { margin: 4px 0; color: var(--text); user-select: text; }
+.recovery bdi { font-family: ui-monospace, Consolas, monospace; }
+.recovery summary { cursor: pointer; color: var(--muted); }
+.recovery button { align-self: center; border: 1px solid var(--border); padding: 7px 12px; background: var(--surface); border-radius: 9px; }
+.recovery button:hover:not(:disabled) { border-color: var(--accent); }
+.recovery button:disabled { opacity: .55; }
+.review-tag { color: var(--error); font-size: 11px; white-space: nowrap; padding-inline: 4px; }
+.approval-directory { display: block; font-size: 12px; overflow-wrap: anywhere; max-height: 56px; overflow: auto; user-select: text; color: var(--muted); margin: -12px 0 14px; }

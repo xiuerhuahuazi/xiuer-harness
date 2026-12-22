@@ -1,6 +1,10 @@
 export type Project = { id: string; name: string; path?: string; readable?: boolean; practice?: boolean };
 export type Mode = "read" | "confirm";
-export type FileOutcome = "unchanged" | "verified" | "needs_review";
+export type FileOutcome = "unchanged" | "verified" | "needs_review" | "original_present" | "target_present" | "acknowledged";
+export type ReviewNotice = {
+  workspaceId: string; sessionId: string; operationId: string; root: string; path: string | null;
+  reason: string; checkedAt: string | null;
+};
 export type Approval = {
   approvalId: string; workspaceId: string; toolCallId: string; path: string; expiresAt: number;
   diff: { firstLine: number; contextBefore: string[]; removed: string[]; added: string[];
@@ -10,7 +14,7 @@ export type ToolCall = {
   runId: string;
   toolCallId: string;
   name: "workspace_list" | "workspace_read" | "workspace_patch";
-  decision?: string | null; operationId?: string | null;
+  decision?: string | null; operationId?: string | null; fileOutcome?: FileOutcome | null;
   path: string | null;
   status: "running" | "completed" | "cancelled" | "failed" | "interrupted";
   resultCode: string | null;
@@ -50,6 +54,7 @@ export type Session = {
   selection?: Selection;
   mode?: Mode;
   practice?: boolean;
+  readable?: boolean;
   pendingApproval?: Approval | null;
   fileOutcome?: FileOutcome | null;
   historyTruncated?: boolean;
@@ -86,6 +91,8 @@ export interface Workbench {
     choose(selection: Selection): void;
     pick(temporary?: boolean): void;
     practice(): void;
+    reviews: ReviewNotice[];
+    acknowledge(operationId: string): Promise<void>;
     mode(value: Mode): void;
     approval(id: string, decision: "approve" | "reject"): Promise<boolean>;
     reconnect(): void;

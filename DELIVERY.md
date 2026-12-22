@@ -1,6 +1,6 @@
 # xiuer-harness · 开发顺序与验收记录
 
-**当前进度**　[T07](https://github.com/xiuerhuahuazi/xiuer-harness/issues/19) 增加[审批练习](#t07-审批练习验收)，普通项目保持[只读](#t06-只读工作区验收)。Windows 和 macOS 独立保存，默认离线。[本机 Qwen](#本机-qwen-验收) 和[在线提供商](#t04-提供商验收)的真实复测分别授权。
+**当前进度**　[T08](https://github.com/xiuerhuahuazi/xiuer-harness/issues/21) 加入[受控替换和中断核对](#t08-文件替换与恢复验收)。默认只读，用户可在受支持的本机项目逐次审批。Windows 和 macOS 独立保存，默认离线。[本机 Qwen](#本机-qwen-验收) 和[在线提供商](#t04-提供商验收)的真实复测分别授权。
 
 ## T01 交付时的基线
 
@@ -135,7 +135,7 @@ cargo test --locked --workspace
 
 ## T07 审批练习验收
 
-[Issue #19](https://github.com/xiuerhuahuazi/xiuer-harness/issues/19) 对应 R03–R08、R10。先运行 `./scripts/check.ps1` 和 `./scripts/verify-desktop.ps1`。自动化只使用独立的临时练习目录、合成数据和离线响应。普通项目、选择器打开的临时目录都不可启用逐次确认。
+[Issue #19](https://github.com/xiuerhuahuazi/xiuer-harness/issues/19) 对应 R03–R08、R10。先运行 `./scripts/check.ps1` 和 `./scripts/verify-desktop.ps1`。自动化只使用独立的临时练习目录、合成数据和离线响应。T07 当时只允许练习项目，T08 起按下节检查普通项目授权。
 
 1. A14 见[差异测试](crates/workspace/tests/patch.rs)。分别传入空原文、重叠和分离的多处匹配、无匹配、无变化、混合换行、过期或跨运行的读取令牌。核对错误码和原件，检查没有临时文件。另验 BOM、CRLF 和无末尾换行。
 2. A15 见[决策测试](crates/harness/src/approval.rs)和[运行时测试](apps/desktop/src-tauri/tests/local_runtime.rs)。按单调时钟检查五分钟边界，依次拒绝、切换会话、从其他窗口或用过期编号批准。检查无写入、无重复弹窗、拒绝后能继续解释。
@@ -145,6 +145,18 @@ cargo test --locked --workspace
 6. 另行授权本机 Qwen 实测后，按[本机环境](#本机-qwen-验收)准备 Ollama。运行 `cargo test --locked -p xiuer-desktop --test workbench -- --local-qwen-approval`。入口拒绝 CI，禁用凭据库，选择本机模型，重复上一步的练习流程。只发送固定练习任务和合成工具结果，不发送用户项目或既有会话。记录耗时及通过状态，测试退出后清理独立数据。
 
 [存储测试](crates/store/src/tests.rs)覆盖旧工具表升级、重启撤销审批和未核对意图阻止清除。回退前停止运行，保留 history 和待核对记录，退回 #18 的只读工作台。旧版不提供审批入口，回退代码不会撤销磁盘内容。T08 另验进程故障恢复与正式工作区写入。
+
+## T08 文件替换与恢复验收
+
+[Issue #21](https://github.com/xiuerhuahuazi/xiuer-harness/issues/21) 承接 T07，对应 R04、R06、R08–R10。执行 `./scripts/check.ps1` 和 `./scripts/verify-desktop.ps1`。每项测试在新建的独立临时目录执行。模拟模型只用练习项目，普通项目权限测试和本机 Qwen 实测使用独立的合成项目。禁用真实用户数据和模型密钥。
+
+1. A18 见[文件测试](crates/workspace/tests/patch.rs)。遍历 UTF-8 带或不带 BOM、LF 或 CRLF、有或无末尾换行，核对多字节内容、差异、写后 SHA-256 和权限。Windows 另测 NTFS 额外数据流，macOS 另测扩展属性。
+2. A19、A20 见[进程中断测试](crates/store/src/crash_tests.rs)。运行 `cargo test --locked -p xiuer-store crash_tests`。父进程等待子进程到达指定阶段后强制终止它。批准前、登记意图后、暂存刷新且身份落库后、替换后、结果落库后五种情况均重启两次，核对任务中断、审批失效、文件与工具结果、最后修改时间和暂存文件。外部进程另外写入第三种内容、删除原件、同内容换身份和替换暂存文件。检查未知文件保留、取消不解除限制、确认不写回。
+3. A21 覆盖独占锁、只读标志、无法保留元数据、部分写入后注入空间不足、数据库只读和相同或冲突的回执。真实磁盘无需填满。验证提交意图失败时保留原件，结果落库失败时用重启核对，绝不重写。
+4. [桌面运行时](apps/desktop/src-tauri/tests/local_runtime.rs)与[前端测试](apps/desktop/ui/test/local.test.tsx)验证跨会话只读、清除限制、复核窗口的决定处理及刷新恢复。手工检查原生复核窗口时先点取消，再核对路径和编号，选择「保留现状并结束复核」。确认后应用只更新记录，重启后仍能查看该操作。
+5. 单独授权本机 Qwen 后，在[本机环境](#本机-qwen-验收)执行 `cargo test --locked -p xiuer-desktop --test workbench -- --local-qwen-recovery`。测试拒绝 CI，禁用凭据库，在独立临时目录预设与选择器相同的 Rust 读取授权。工作台选择逐次确认，发送固定任务，核对 README 差异后批准一次。检查 UTF-8 BOM、CRLF、无末尾换行、核验结果和重启后的只读模式。禁止向云端模型回退。
+
+回退前停止运行，备份完整 history，记录待复核的相对路径和操作编号。用回退 PR 恢复 #20 的普通项目只读行为，保留 v1 扩展及未核对记录。旧版缺少复核入口，需恢复支持 T08 的构建才能结束复核。回退代码不会还原项目文件。
 
 ## 任务拆分
 
@@ -230,6 +242,8 @@ cargo test --locked --workspace
 | 10-inspect | 只读恢复当前分支，握手后关闭，无模型请求 |
 | 11-local-qwen | 本机模型握手、文本增量与成功终态，禁止指定远程地址或云端标签 |
 | 12-workspace-read | 只读目录、交错的成功与拒绝回执、原始摘要和读取令牌 |
+| 13-practice-expired | 审批超时后保留原件，工具返回 APPROVAL_EXPIRED |
+| 14-repeated-receipt | 同一成功写入回执使用新序号再次送达，按一次写入处理，另验冲突回执 |
 | invalid-frames | 每行可解析为 JSON，但必须被 Schema 拒绝 |
 
-随包检查验证 **138 条合法帧、20 条非法帧、15 种消息和 12 个故意改变的顺序或关联关系**。脚本只检验给定样例及其变化，不能证明真实 Windows 权限、并发、数据恢复或 SDK 集成已通过。发布时另存验收记录，每项写明构建号、机器环境、输入、期望、实际、证据位置和未解问题。
+随包检查验证 **153 条合法帧、22 条非法帧、15 种消息和 13 个故意改变的顺序或关联关系**。脚本只检验给定样例及其变化，不能证明真实 Windows 权限、并发、数据恢复或 SDK 集成已通过。发布时另存验收记录，每项写明构建号、机器环境、输入、期望、实际、证据位置和未解问题。

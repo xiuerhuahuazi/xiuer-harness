@@ -25,8 +25,8 @@ function Changes({ diff }: { diff: Approval["diff"] }) {
   </div>;
 }
 
-export function ApprovalPanel({ item, project, decide, close, stop, dragRegion }: {
-  item: Approval; project: string; close: () => void; stop: () => void; dragRegion?: "deep";
+export function ApprovalPanel({ item, project, directory, decide, close, stop, dragRegion }: {
+  item: Approval; project: string; directory?: string; close: () => void; stop: () => void; dragRegion?: "deep";
   decide: NonNullable<Workbench["local"]>["approval"];
 }) {
   const [now, tick] = useState(Date.now);
@@ -51,6 +51,7 @@ export function ApprovalPanel({ item, project, decide, close, stop, dragRegion }
       <span className="truncate"><Icon name="folder" size={15} />{project}</span>
       <time aria-label="剩余审批时间">{remaining ? time : "已过期"}</time>
     </div>
+    {directory && <bdi className="approval-directory" title={directory}>{directory}</bdi>}
     <div className="patch-file">
       <Icon name="file" size={16} /><bdi>{item.path}</bdi>
       <span className="add">+{item.diff.added.length}</span>
@@ -58,7 +59,7 @@ export function ApprovalPanel({ item, project, decide, close, stop, dragRegion }
     </div>
     <Changes diff={item.diff} />
     <div className="approval-actions">
-      <p>仅修改此临时文件。切换会话或倒计时结束后，本次审批失效。</p>
+      <p>仅批准上方这一次修改。切换会话或倒计时结束后，本次审批失效。</p>
       <div>
         <button type="button" className="stop-task" onClick={stop}>停止任务</button>
         <button type="button" disabled={pending || !remaining} data-decision="reject" onClick={() => void submit("reject")}>拒绝本次</button>

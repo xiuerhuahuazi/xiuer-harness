@@ -11,7 +11,9 @@ fn main() {
     // Explicit developer-only check. Normal cargo test never contacts a model service.
     let read = std::env::args().any(|arg| arg == "--local-qwen-read");
     let approval = std::env::args().any(|arg| arg == "--local-qwen-approval");
-    let local_qwen = read || approval || std::env::args().any(|arg| arg == "--local-qwen");
+    let ordinary = std::env::args().any(|arg| arg == "--local-qwen-recovery");
+    let local_qwen =
+        read || approval || ordinary || std::env::args().any(|arg| arg == "--local-qwen");
     assert!(!local_qwen || std::env::var_os("CI").is_none());
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target")
@@ -22,19 +24,31 @@ fn main() {
     let project = std::env::temp_dir().join(format!("xiuer-read-{}", std::process::id()));
     let mut runtime = DesktopRuntime::open(&data, &data).unwrap();
     let mut marker = None;
-    if read {
+    if read || ordinary {
         // Only the renderer and SDK call path are exercised here. Bypass the interactive
         // picker with a new, isolated project and the same Rust grant checks.
         fs::create_dir(&project).unwrap();
         let mut bytes = [0; 4];
         getrandom::fill(&mut bytes).unwrap();
         let code = format!("XI{:08X}", u32::from_be_bytes(bytes));
-        fs::write(project.join("answer.txt"), format!("CHECK_CODE={code}\n")).unwrap();
+        if ordinary {
+            fs::write(project.join("README.md"), "\u{feff}## 启动\r\nnpm start").unwrap();
+        } else {
+            fs::write(project.join("answer.txt"), format!("CHECK_CODE={code}\n")).unwrap();
+        }
         fs::write(project.join(".env"), "SYNTHETIC_DENIED=unavailable").unwrap();
         let (root, identity) = xiuer_harness::selection(&project, &data).unwrap();
         let workspace = runtime
             .index
-            .remember("test-project", &root, "只读验收")
+            .remember(
+                "test-project",
+                &root,
+                if ordinary {
+                    "写入验收"
+                } else {
+                    "只读验收"
+                },
+            )
             .unwrap();
         runtime.index.authorize(&workspace, &identity).unwrap();
         runtime
@@ -43,7 +57,9 @@ fn main() {
             .unwrap();
         drop(runtime);
         runtime = DesktopRuntime::open(&data, &data).unwrap();
-        marker = Some(code);
+        if read {
+            marker = Some(code);
+        }
     }
     let reopen = data.clone();
     let app = builder()
@@ -53,7 +69,14 @@ fn main() {
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    smoke(window, &reopen, local_qwen, marker.as_deref(), approval)
+                    smoke(
+                        window,
+                        &reopen,
+                        local_qwen,
+                        marker.as_deref(),
+                        approval,
+                        ordinary,
+                    )
                 }));
                 // Release this test's runtime before exiting the event loop. Do not
                 // reopen its data directory while a WebView can still own the lock.
@@ -86,10 +109,16 @@ fn main() {
         .unwrap();
     let status = app.run_return(handle_event);
     fs::remove_dir_all(data).unwrap();
-    if read {
+    if read || ordinary {
         fs::remove_dir_all(project).unwrap();
     }
     assert_eq!(status, 0);
+    if ordinary {
+        println!(
+            "PASS  Local Qwen, explicit confirm on an authorized non-practice test folder, BOM, CRLF, no final newline, disk and restart."
+        );
+        return;
+    }
     if approval {
         println!(
             "PASS  Local Qwen practice, exact preview, one approval, disk verification and restart."
@@ -120,6 +149,7 @@ fn smoke(
     local_qwen: bool,
     marker: Option<&str>,
     approval: bool,
+    ordinary: bool,
 ) {
     use std::{
         sync::mpsc,
@@ -180,7 +210,9 @@ fn smoke(
     let send = ".send[aria-label=\"发送\"]";
     let stop = ".send[aria-label=\"停止模拟\"]";
     let practice = || {
-        click(".practice-project");
+        if !ordinary {
+            click(".practice-project");
+        }
         wait(
             "document.querySelector('.access-mode')?.textContent.includes('只读') && !document.querySelector('.user')",
         );
@@ -195,8 +227,17 @@ fn smoke(
         }
         click(".access-mode");
         wait("document.querySelector('.access-mode')?.textContent.includes('逐次确认')");
-        click(".suggestions button");
-        wait(if approval {
+        if ordinary {
+            wait(
+                "document.querySelector('.toolbar button.mode')?.textContent.includes('本机 Qwen3 8B')",
+            );
+            type_text(
+                "请先使用 workspace_read 读取 README.md，再调用 workspace_patch，把唯一一处 npm start 改成 npm run dev。oldText 只填 npm start，newText 只填 npm run dev。只提议这一次，等待工具返回后简短说明结果。",
+            );
+        } else {
+            click(".suggestions button");
+        }
+        wait(if approval || ordinary {
             "document.querySelector('textarea')?.value === '请先使用 workspace_read 读取 README.md，再调用 workspace_patch，把唯一一处 npm start 改成 npm run dev。oldText 只填 npm start，newText 只填 npm run dev。只提议这一次，等待工具返回后简短说明结果。'"
         } else {
             "document.querySelector('textarea')?.value === '把 README.md 中的 npm start 改成 npm run dev。'"
@@ -217,7 +258,11 @@ fn smoke(
                 .workspaces()
                 .unwrap()
                 .into_iter()
-                .find(|p| p.practice && p.id == view.workspace_id)
+                .find(|p| {
+                    p.practice != ordinary
+                        && p.id == view.workspace_id
+                        && (!ordinary || p.id == "test-project")
+                })
                 .unwrap();
             assert!(
                 host.index
@@ -226,7 +271,11 @@ fn smoke(
             );
             assert_eq!(
                 view.selection.provider,
-                if approval { "ollama" } else { "mock" }
+                if approval || ordinary {
+                    "ollama"
+                } else {
+                    "mock"
+                }
             );
             let diff = &view.pending_approval.as_ref().unwrap().diff;
             assert_eq!(view.pending_approval.as_ref().unwrap().path, "README.md");
@@ -237,7 +286,11 @@ fn smoke(
         };
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "## 启动\nnpm start\n"
+            if ordinary {
+                "\u{feff}## 启动\r\nnpm start"
+            } else {
+                "## 启动\nnpm start\n"
+            }
         );
         wait(
             r#"document.querySelector('.approval .remove code')?.textContent === 'npm start' && document.querySelector('.approval .add code')?.textContent === 'npm run dev' && document.activeElement !== document.querySelector('[data-decision="approve"]')"#,
@@ -256,7 +309,11 @@ fn smoke(
         );
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "## 启动\nnpm run dev\n"
+            if ordinary {
+                "\u{feff}## 启动\r\nnpm run dev"
+            } else {
+                "## 启动\nnpm run dev\n"
+            }
         );
         let check = || {
             let host = state.lock().unwrap();
@@ -291,10 +348,14 @@ fn smoke(
         check();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "## 启动\nnpm run dev\n"
+            if ordinary {
+                "\u{feff}## 启动\r\nnpm run dev"
+            } else {
+                "## 启动\nnpm run dev\n"
+            }
         );
     };
-    if approval {
+    if approval || ordinary {
         practice();
         return;
     }

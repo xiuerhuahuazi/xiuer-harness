@@ -1,8 +1,12 @@
 //! Rust owns the index. Only the adapter interprets Pi's JSONL tree.
 mod approvals;
+mod recovery;
+pub use recovery::ReviewNotice;
 mod paths;
 mod tools;
 pub use tools::Tool;
+#[cfg(test)]
+mod crash_tests;
 #[cfg(test)]
 mod tests;
 pub use paths::identity;
@@ -134,6 +138,7 @@ impl Index {
             tx.execute_batch(include_str!("readonly.sql"))?;
         }
         tx.execute_batch(include_str!("approvals.sql"))?;
+        tx.execute_batch(include_str!("recovery.sql"))?;
         let at = now()?;
         tx.execute(
             "UPDATE sessions SET revision=revision+1, updated_at=? WHERE id IN
@@ -154,6 +159,7 @@ impl Index {
             db: Arc::new(Mutex::new(db)),
             root,
         };
+        index.recover_unfinished()?;
         for id in pending {
             index.clear(&id)?;
         }

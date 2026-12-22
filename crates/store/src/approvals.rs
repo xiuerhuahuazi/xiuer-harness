@@ -1,6 +1,6 @@
 use crate::{Error, Index, Result, Workspace, now};
 use rusqlite::{OptionalExtension, params};
-use xiuer_workspace::{Patch, create_practice, is_practice, selection};
+use xiuer_workspace::{Patch, create_practice, is_practice, selection, stage_name};
 
 impl Index {
     pub fn practice(&self, id: &str) -> Result<Workspace> {
@@ -29,17 +29,26 @@ impl Index {
         identity: &str,
         root: &std::path::Path,
     ) -> Result<bool> {
-        if !is_practice(root) || crate::identity(root).as_deref() != Ok(identity) {
+        let private = self.root.parent().ok_or(Error::Unsafe)?;
+        if !selection(root, private).is_ok_and(|(_, id)| id == identity) {
             return Ok(false);
         }
         Ok(self.connection()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM practice_projects p JOIN workspaces w ON w.id=p.workspace_id
-             JOIN workspace_access a ON a.workspace_id=w.id
-             WHERE w.id=?1 AND w.root=?2 AND p.identity=?3 AND w.identity=?3 AND a.identity=?3
-             AND NOT EXISTS(SELECT 1 FROM file_ops f JOIN runs r ON r.id=f.run_id
-             JOIN sessions s ON s.id=r.session_id WHERE s.workspace_id=w.id
-             AND (f.checked_at IS NULL OR f.phase='needs_review')))",
+            "SELECT EXISTS(SELECT 1 FROM workspaces w JOIN workspace_access a ON a.workspace_id=w.id
+             WHERE w.id=?1 AND w.root=?2 AND w.identity=?3 AND a.identity=?3
+             AND NOT EXISTS(SELECT 1 FROM unresolved_files WHERE workspace_id=w.id))",
              params![workspace,root.to_str().ok_or(Error::Unsafe)?,identity],|r|r.get(0))?)
+    }
+
+    pub fn practice_grant(
+        &self,
+        workspace: &str,
+        identity: &str,
+        root: &std::path::Path,
+    ) -> Result<bool> {
+        Ok(is_practice(root) && self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM practice_projects WHERE workspace_id=? AND identity=?)",
+            params![workspace,identity],|r|r.get(0))?)
     }
 
     pub fn ask(
@@ -63,7 +72,7 @@ impl Index {
         id: &str,
         run: &str,
         decision: &str,
-        operation: Option<&str>,
+        operation: Option<(&str, &Patch)>,
     ) -> Result<()> {
         if (decision == "approved") != operation.is_some() {
             return Err(Error::Unsafe);
@@ -73,30 +82,49 @@ impl Index {
         if tx.execute(
             "UPDATE approvals SET decision=?,decided_at=?,operation_id=?
             WHERE id=? AND run_id=? AND decision='pending' AND window_id='main'",
-            params![decision, now()?, operation, id, run],
+            params![decision, now()?, operation.map(|o| o.0), id, run],
         )? != 1
         {
             return Err(Error::Missing);
         }
-        if let Some(op) = operation {
+        if let Some((op, patch)) = operation {
+            let temp = stage_name(op).map_err(|_| Error::Unsafe)?;
             tx.execute(
                 "INSERT INTO file_ops(operation_id,run_id,phase) VALUES(?,?,'intent')",
                 params![op, run],
             )?;
+            if tx.execute(
+              "INSERT INTO file_evidence(operation_id,approval_id,root_identity,parent_identity,relative_path,temp_name)
+               SELECT a.operation_id,a.id,w.identity,?1,?2,?3 FROM approvals a
+               JOIN runs r ON r.id=a.run_id JOIN sessions s ON s.id=r.session_id
+               JOIN workspaces w ON w.id=s.workspace_id
+               JOIN workspace_access g ON g.workspace_id=w.id AND g.identity=w.identity
+               JOIN tool_calls t ON t.run_id=r.id AND t.call_id=a.call_id
+               WHERE a.id=?4 AND a.target_identity=?5 AND a.before_hash=?6 AND a.after_hash=?7
+                 AND t.name='workspace_patch' AND t.status='running' AND t.relative_path=?2
+                 AND r.state IN ('starting','running') AND r.stop_requested=0
+                 AND NOT EXISTS(SELECT 1 FROM unresolved_files u WHERE u.workspace_id=w.id AND u.operation_id!=a.operation_id)
+                 AND NOT EXISTS(SELECT 1 FROM file_ops f WHERE f.run_id=r.id AND f.phase='verified')",
+               params![patch.parent_identity,patch.path,temp,id,patch.identity,patch.before,patch.after])? != 1 {
+                return Err(Error::Unsafe);
+            }
         }
         Ok(tx.commit()?)
     }
 
-    pub fn reconcile(&self, operation: &str, outcome: &str) -> Result<String> {
-        let at = now()?;
+    pub fn staged(&self, operation: &str, identity: &str) -> Result<()> {
         if self.connection()?.execute(
-            "UPDATE file_ops SET phase=?,checked_at=? WHERE operation_id=? AND phase='intent'",
-            params![outcome, at, operation],
-        )? != 1
-        {
-            return Err(Error::Missing);
+            "UPDATE file_evidence SET staged_identity=?1 WHERE operation_id=?2 AND staged_identity IS NULL
+               AND EXISTS(SELECT 1 FROM file_ops WHERE operation_id=?2 AND phase='intent')",
+               params![identity,operation])? != 1 {return Err(Error::Missing);}
+        Ok(())
+    }
+
+    pub fn reconcile(&self, operation: &str, outcome: &str) -> Result<String> {
+        if !matches!(outcome, "verified" | "unchanged" | "needs_review") {
+            return Err(Error::Unsafe);
         }
-        Ok(at)
+        self.set_outcome(operation, outcome, "CHECK_FAILED")
     }
 
     pub fn file_outcome(&self, run: &str) -> Result<Option<String>> {
