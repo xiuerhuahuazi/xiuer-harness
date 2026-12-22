@@ -100,7 +100,7 @@ fn decide(
                 folder.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             )
         };
-        assert!(result >= 0, "unsafe default or dialog error {result}");
+        assert!(result >= 0, "native dialog probe failed with code {result}");
         if result == 1 {
             break;
         }

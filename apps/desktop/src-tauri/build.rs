@@ -39,8 +39,10 @@ fn main() {
                 .file("tests/native/dialogs.m");
         } else {
             probe
+                .cpp(true)
+                .flag_if_supported("/EHsc")
                 .flag_if_supported("/utf-8")
-                .file("tests/native/dialogs.c");
+                .file("tests/native/dialogs.cpp");
         }
         println!("cargo:rerun-if-changed=tests/native");
         probe.cargo_metadata(false).compile("xiuer_acceptance");
