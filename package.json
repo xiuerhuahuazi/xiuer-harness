@@ -15,6 +15,7 @@
     "test": "npm run test --workspaces",
     "build": "npm run icons && npm run build --workspaces",
     "desktop": "npm run build && cargo run --locked -p xiuer-desktop",
+    "stage-runtime": "node scripts/stage-runtime.mjs",
     "icons": "tauri icon apps/desktop/ui/public/mark.svg --output apps/desktop/src-tauri/gen/icons"
   },
   "devDependencies": {
